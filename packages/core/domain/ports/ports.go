@@ -110,7 +110,10 @@ type RewriteRequest struct {
 	// TargetLanguage is the translation target language (a domain.TranslationLanguage).
 	// Empty keeps the source language.
 	TargetLanguage string
-	Terms          []string
+	// CustomPrompt is an optional user-provided polishing instruction injected
+	// into the Stage 2 formatting prompt.
+	CustomPrompt string
+	Terms        []string
 	// Context supplies spelling evidence to the shared selection stage;
 	// the formatting stage receives only the edited source.
 	Context domain.RewriteContext

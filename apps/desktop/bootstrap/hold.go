@@ -48,7 +48,7 @@ func (a *App) holdSession() application.HoldSession {
 	snapshot := a.core.Snapshot()
 	switch {
 	case !snapshot.Active:
-		if a.state.Model.State != arion.ModelReady {
+		if !arion.RecognitionReady(&a.state) {
 			// Consume the gesture while loading without starting a failed
 			// session or arming capture when the held key is later released.
 			return application.HoldBusy

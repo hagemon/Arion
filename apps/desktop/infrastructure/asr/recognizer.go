@@ -11,10 +11,17 @@ import (
 	"arion.local/core/domain/ports"
 )
 
+// Decoder transcribes one bounded mono float32 speech window.
+// Native workers and remote ASR clients both satisfy this single-method boundary.
+type Decoder interface {
+	DecodeDraft(ctx context.Context, samples []float32, draft string, hotwords ...string) (string, error)
+}
+
 // Streaming schedules bounded Qwen batch inference in the background. It is
 // chunked preview, rather than a causal streaming acoustic model.
 type Streaming struct {
 	engine  *engine
+	decoder Decoder
 	rate    int
 	silence int
 }
@@ -27,19 +34,43 @@ func LoadStreamingContext(ctx context.Context, spec Spec) (*Streaming, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &Streaming{engine: e, rate: spec.SampleRate, silence: int(spec.EndpointSilence * float32(spec.SampleRate))}, nil
+	return &Streaming{engine: e, decoder: e, rate: spec.SampleRate, silence: int(spec.EndpointSilence * float32(spec.SampleRate))}, nil
 }
-func (s *Streaming) Close() { s.engine.close() }
+
+// NewStreamingWithDecoder wraps any Decoder with Arion's VAD chunking, pause
+// cutting and tail-flushing session state machine.
+func NewStreamingWithDecoder(dec Decoder, rate int, endpointSilence float32) *Streaming {
+	return &Streaming{decoder: dec, rate: rate, silence: int(endpointSilence * float32(rate))}
+}
+
+func (s *Streaming) activeDecoder() Decoder {
+	if s.decoder != nil {
+		return s.decoder
+	}
+	return s.engine
+}
+
+func (s *Streaming) Close() {
+	if s.engine != nil {
+		s.engine.close()
+	}
+}
+
+// DecodeDraft forwards a single window directly to the underlying decoder.
+func (s *Streaming) DecodeDraft(ctx context.Context, samples []float32, draft string, hotwords ...string) (string, error) {
+	return s.activeDecoder().DecodeDraft(ctx, samples, draft, hotwords...)
+}
+
 func (s *Streaming) NewRecognizer(ctx context.Context, request ports.RecognitionRequest) (ports.Recognizer, error) {
 	ctx, cancel := context.WithCancel(ctx)
-	r := &session{engine: s.engine, rate: s.rate, silence: s.silence, id: request.Identity, hotwords: append([]string(nil), request.Hotwords...), ctx: ctx, cancel: cancel, wake: make(chan struct{}, 1), done: make(chan struct{})}
+	r := &session{engine: s.activeDecoder(), rate: s.rate, silence: s.silence, id: request.Identity, hotwords: append([]string(nil), request.Hotwords...), ctx: ctx, cancel: cancel, wake: make(chan struct{}, 1), done: make(chan struct{})}
 	go r.preview()
 	return r, nil
 }
 
 type session struct {
 	hotwords  []string
-	engine    *engine
+	engine    Decoder
 	rate      int
 	silence   int
 	id        contracts.Identity
@@ -134,7 +165,7 @@ func (s *session) preview() {
 		draft := s.tail
 		s.mu.Unlock()
 		start := time.Now()
-		text, err := s.engine.decodeDraft(s.ctx, samples, draft, s.hotwords...)
+		text, err := s.engine.DecodeDraft(s.ctx, samples, draft, s.hotwords...)
 		elapsed := time.Since(start)
 		s.mu.Lock()
 		s.compute += elapsed
@@ -212,7 +243,7 @@ func (s *session) Finish(ctx context.Context) (contracts.Draft, error) {
 				draft = s.tail
 			}
 			start := time.Now()
-			text, err := s.engine.decodeDraft(ctx, samples, draft, s.hotwords...)
+			text, err := s.engine.DecodeDraft(ctx, samples, draft, s.hotwords...)
 			s.compute += time.Since(start)
 			if err != nil {
 				return contracts.Draft{}, err
@@ -240,8 +271,9 @@ func (s *session) ComputeTime() time.Duration { s.mu.Lock(); defer s.mu.Unlock()
 
 // Offline exposes the same native engine for explicit evaluation callers.
 type Offline struct {
-	engine *engine
-	rate   int
+	engine  *engine
+	decoder Decoder
+	rate    int
 }
 
 func LoadOffline(spec Spec) (*Offline, error) {
@@ -249,16 +281,33 @@ func LoadOffline(spec Spec) (*Offline, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &Offline{e, spec.SampleRate}, nil
+	return &Offline{engine: e, decoder: e, rate: spec.SampleRate}, nil
 }
-func (o *Offline) Close() { o.engine.close() }
+
+// NewOfflineWithDecoder adapts any Decoder to ports.Finalizer.
+func NewOfflineWithDecoder(dec Decoder, rate int) *Offline {
+	return &Offline{decoder: dec, rate: rate}
+}
+
+func (o *Offline) activeDecoder() Decoder {
+	if o.decoder != nil {
+		return o.decoder
+	}
+	return o.engine
+}
+
+func (o *Offline) Close() {
+	if o.engine != nil {
+		o.engine.close()
+	}
+}
 func (o *Offline) Finalize(ctx context.Context, r ports.FinalizeRequest) (string, error) {
 	if r.SampleRate != o.rate {
 		return "", domain.Fail(domain.CodeModelUnsupported, "sample rate differs from model")
 	}
 	var parts []string
 	for _, samples := range SplitAtQuiet(r.Samples, o.rate, 25) {
-		text, err := o.engine.decode(ctx, samples, r.Hotwords...)
+		text, err := o.activeDecoder().DecodeDraft(ctx, samples, "", r.Hotwords...)
 		if err != nil {
 			return "", err
 		}

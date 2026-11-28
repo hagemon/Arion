@@ -2,6 +2,7 @@ package application
 
 import (
 	"strings"
+	"unicode/utf8"
 
 	"arion.local/core/domain"
 )
@@ -64,6 +65,9 @@ type Preferences struct {
 	// Polish enables the shared rewrite after the dictation key is released.
 	// Neither engine rewrites while the user is speaking.
 	Polish bool `json:"polish"`
+	// CustomPolishPrompt is an optional user instruction injected into the
+	// Stage 2 polishing prompt. Empty uses only the built-in instructions.
+	CustomPolishPrompt string `json:"customPolishPrompt,omitempty"`
 	// Punctuation chooses how polished text is punctuated. It is used only
 	// while Polish is on. Profiles written before it existed load smart.
 	Punctuation domain.Punctuation `json:"punctuation,omitempty"`
@@ -102,6 +106,9 @@ type Preferences struct {
 	// Keyboard configures Arion's input method. Profiles written before it
 	// existed load the defaults.
 	Keyboard KeyboardPreferences `json:"keyboard"`
+	// RemoteASR configures optional remote speech recognition client and local
+	// ASR service sharing. Secrets stay in the OS credential store, never here.
+	RemoteASR RemoteASRPreferences `json:"remoteAsr,omitempty"`
 	// AccountSubject, AccountName and AccountEmail remember the last signed-in
 	// profile line for Settings. They are not credentials; tokens stay in the
 	// OS store. Profiles written before they existed load empty.
@@ -123,7 +130,65 @@ const (
 	// PolishCloud sends text, recalled terms and enabled context to
 	// the connected provider; disabled context sources stay on the device.
 	PolishCloud PolishEngine = "cloud"
+
+	// LocalPolishContextTokens is the total context budget of the local GGUF rewriter.
+	LocalPolishContextTokens = 4096
+	// MaxLocalCustomPolishPromptRunes bounds custom prompt injection for the local
+	// model so built-in instructions, reference context, source and output stay inside
+	// the 4096-token budget.
+	MaxLocalCustomPolishPromptRunes = 1000
+	// MaxCloudCustomPolishPromptRunes bounds stored custom polishing prompts.
+	MaxCloudCustomPolishPromptRunes = 4000
+	// DefaultRemoteASRPort is the default TCP port when sharing the local ASR model.
+	DefaultRemoteASRPort = 18765
 )
+
+// RemoteASRPreferences stores non-secret settings for remote ASR client and
+// local ASR server sharing. Keys are kept in the OS credential store.
+type RemoteASRPreferences struct {
+	ClientEnabled bool   `json:"clientEnabled,omitempty"`
+	RemoteURL     string `json:"remoteUrl,omitempty"`
+	ServerEnabled bool   `json:"serverEnabled,omitempty"`
+	ServerPort    int    `json:"serverPort,omitempty"`
+}
+
+// DefaultRemoteASRPreferences disables remote ASR and selects the default port.
+func DefaultRemoteASRPreferences() RemoteASRPreferences {
+	return RemoteASRPreferences{ServerPort: DefaultRemoteASRPort}
+}
+
+func (r RemoteASRPreferences) normalize() (RemoteASRPreferences, bool) {
+	changed := false
+	trimmed := strings.TrimSpace(r.RemoteURL)
+	if trimmed != r.RemoteURL {
+		r.RemoteURL = trimmed
+		changed = true
+	}
+	if r.ServerPort == 0 {
+		// Profiles written before RemoteASR existed load the default port cleanly.
+		r.ServerPort = DefaultRemoteASRPort
+	} else if r.ServerPort < 1 || r.ServerPort > 65535 {
+		r.ServerPort = DefaultRemoteASRPort
+		changed = true
+	}
+	return r, changed
+}
+
+// ClampCustomPolishPrompt trims surrounding whitespace and caps text at limit runes.
+func ClampCustomPolishPrompt(prompt string, limit int) string {
+	prompt = strings.TrimSpace(prompt)
+	if limit <= 0 || utf8.RuneCountInString(prompt) <= limit {
+		return prompt
+	}
+	count := 0
+	for i := range prompt {
+		if count == limit {
+			return strings.TrimSpace(prompt[:i])
+		}
+		count++
+	}
+	return prompt
+}
 
 // PreferencesVersion is the current schema; older files are migrated.
 const PreferencesVersion = 1
@@ -145,6 +210,7 @@ func DefaultPreferences(platform string) Preferences {
 		Delivery: DeliveryAutomatic, PolishEngine: PolishLocal, Punctuation: domain.PunctuationSmart, Sounds: true, ShowDraft: true, CheckUpdates: true, MatchApp: true,
 		ContextCursor: true, ContextScreen: true, ContextHistory: true, LearnEdits: true,
 		Keyboard:  DefaultKeyboardPreferences(),
+		RemoteASR: DefaultRemoteASRPreferences(),
 		Clipboard: DefaultClipboardPreferences(),
 		Selection: DefaultSelectionPreferences(),
 	}
@@ -228,6 +294,14 @@ func (p Preferences) Normalize(platform string) (Preferences, []string) {
 	if selection, changed := p.Selection.normalize(); changed {
 		p.Selection = selection
 		repaired = append(repaired, "selection")
+	}
+	if remoteASR, changed := p.RemoteASR.normalize(); changed {
+		p.RemoteASR = remoteASR
+		repaired = append(repaired, "remoteAsr")
+	}
+	if utf8.RuneCountInString(p.CustomPolishPrompt) > MaxCloudCustomPolishPromptRunes {
+		p.CustomPolishPrompt = ClampCustomPolishPrompt(p.CustomPolishPrompt, MaxCloudCustomPolishPromptRunes)
+		repaired = append(repaired, "customPolishPrompt")
 	}
 	if next := p.WithAccountDisplay(p.AccountIssuer, p.AccountSubject, p.AccountName, p.AccountEmail); next.AccountIssuer != p.AccountIssuer || next.AccountSubject != p.AccountSubject || next.AccountName != p.AccountName || next.AccountEmail != p.AccountEmail {
 		p = next

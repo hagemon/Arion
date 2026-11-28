@@ -4,6 +4,8 @@
 package polish
 
 import (
+	"unicode/utf8"
+
 	"arion.local/desktop/ui/entities/model"
 	"arion.local/desktop/ui/shared/copy"
 	"arion.local/desktop/ui/shared/kit"
@@ -112,6 +114,46 @@ func MatchApp(c *ui.Context, store runtime.Store, tokens theme.Tokens) {
 // ContextShown reports whether the selected polishing engine is on.
 func ContextShown(store runtime.Store) bool {
 	return runtime.PolishOn(store.State)
+}
+
+// CustomPrompt renders the custom polishing prompt rows inside the Formatting
+// card. It is shown only while polishing is on; for the local model it states
+// the 4,096-token context window and injectable character ceiling.
+func CustomPrompt(c *ui.Context, store runtime.Store, tokens theme.Tokens) {
+	if !runtime.PolishOn(store.State) {
+		return
+	}
+	messages := store.Copy()
+	value := store.State.Preferences.CustomPolishPrompt
+	local := store.State.Preferences.PolishEngine != runtime.PolishCloud
+	used := utf8.RuneCountInString(value)
+	kit.TipRow(c, tokens, messages.Text(copy.PolishCustomPromptLabel), messages.Text(copy.PolishCustomPromptDetail), func() {
+		if value != "" {
+			if kit.Button(c.Key("custom-prompt-clear"), tokens, kit.Ghost, messages.Text(copy.PolishCustomPromptClear), true).Clicked() {
+				store.Actions.UpdatePreferences(func(p *runtime.Preferences) { p.CustomPolishPrompt = "" })
+			}
+		}
+	})
+	ui.Column(c).Padding(0, 16, 14, 16).Gap(8).Children(func() {
+		area := ui.TextArea(c.Key("custom-prompt-input"), &value).
+			Placeholder(messages.Text(copy.PolishCustomPromptPlaceholder)).
+			Label(messages.Text(copy.PolishCustomPromptLabel)).
+			Height(96)
+		if area.Changed() {
+			next := value
+			store.Actions.UpdatePreferences(func(p *runtime.Preferences) { p.CustomPolishPrompt = next })
+		}
+		if local {
+			ui.Text(c, messages.PolishPromptLocalBudget(runtime.LocalPolishContextTokens, used, runtime.MaxLocalCustomPolishPromptRunes)).
+				FontSize(theme.Caption).TextColor(tokens.Muted).FontFeatures("tnum")
+			if used > runtime.MaxLocalCustomPolishPromptRunes {
+				kit.Notice(c.Key("custom-prompt-truncated"), tokens, tokens.Warning, messages.Text(copy.PolishPromptLocalTruncated), nil)
+			}
+		} else {
+			ui.Text(c, messages.PolishPromptCloudBudget(used, runtime.MaxCloudCustomPolishPromptRunes)).
+				FontSize(theme.Caption).TextColor(tokens.Muted).FontFeatures("tnum")
+		}
+	})
 }
 
 // Context is the card of switches for the context polishing may read,

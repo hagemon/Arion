@@ -663,6 +663,8 @@ type State struct {
 	Account Account
 	// Cloud is the cloud polishing connection. It has no secrets.
 	Cloud Cloud
+	// RemoteASR projects remote recognition client and local ASR server state.
+	RemoteASR RemoteASR
 }
 
 // Actions are requests views make; implementations return quickly and do
@@ -808,6 +810,16 @@ type Actions interface {
 	ActivateCloud(provider string)
 	// ListCloudModels asks the connected provider for its models.
 	ListCloudModels()
+	// SaveRemoteASRClient persists remote ASR client settings and optional new secret key.
+	SaveRemoteASRClient(enabled bool, url, secret string)
+	// ClearRemoteASRClient disables remote ASR client and deletes its stored key.
+	ClearRemoteASRClient()
+	// TestRemoteASRClient probes reachability and authentication of the remote ASR server.
+	TestRemoteASRClient(url, secret string)
+	// ConfigureRemoteASRServer applies local ASR server sharing settings.
+	ConfigureRemoteASRServer(enabled bool, port int, secret string)
+	// GenerateRemoteASRServerKey generates a new random secret key for the local ASR server.
+	GenerateRemoteASRServerKey()
 	Quit()
 }
 

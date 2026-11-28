@@ -86,6 +86,17 @@ func (r *recorder) SetUsageSharing(share bool) {
 	r.call(map[bool]string{true: "usage:share", false: "usage:private"}[share])
 }
 func (r *recorder) ListCloudModels() { r.call("cloud-models") }
+func (r *recorder) SaveRemoteASRClient(enabled bool, url, secret string) {
+	r.call("remote-asr-client-save:" + url)
+}
+func (r *recorder) ClearRemoteASRClient() { r.call("remote-asr-client-clear") }
+func (r *recorder) TestRemoteASRClient(url, secret string) {
+	r.call("remote-asr-client-test:" + url)
+}
+func (r *recorder) ConfigureRemoteASRServer(enabled bool, port int, secret string) {
+	r.call("remote-asr-server-config")
+}
+func (r *recorder) GenerateRemoteASRServerKey() { r.call("remote-asr-server-gen") }
 func (r *recorder) ConnectCloudKey(provider, key, baseURL string) {
 	r.call("cloud-key:" + provider + ":" + key)
 	if baseURL != "" {
