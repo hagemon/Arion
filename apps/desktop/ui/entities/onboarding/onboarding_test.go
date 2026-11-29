@@ -173,3 +173,20 @@ func TestSelectionStepSkips(t *testing.T) {
 		t.Fatal("dictate must finish when both later steps are skipped")
 	}
 }
+
+func TestRemoteRecognitionBypassesLocalDownloadInOnboarding(t *testing.T) {
+	s := readyState()
+	s.Model.State = runtime.ModelAwaitingDownload
+	s.Preferences.RemoteASR.ClientEnabled = true
+	f := Flow{Index: int(Model)}
+	if !Ready(Model, s) || !f.Move(1, s) || f.Step() != Polish {
+		t.Fatalf("remote mode should allow continuing or skipping without local download; step=%v", f.Step())
+	}
+	if !Ready(Dictate, s) || !Ready(Translate, s) {
+		t.Fatal("remote mode should not trap practice steps waiting for a local download")
+	}
+	s.RemoteASR.ClientPairing = true
+	if Ready(Model, s) {
+		t.Fatal("model step should wait while pairing is in flight")
+	}
+}
