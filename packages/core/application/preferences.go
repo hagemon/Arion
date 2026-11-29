@@ -2,6 +2,7 @@ package application
 
 import (
 	"strings"
+	"unicode/utf8"
 
 	"arion.local/core/domain"
 )
@@ -64,6 +65,9 @@ type Preferences struct {
 	// Polish enables the shared rewrite after the dictation key is released.
 	// Neither engine rewrites while the user is speaking.
 	Polish bool `json:"polish"`
+	// CustomPolishPrompt is an optional user instruction injected into the
+	// Stage 2 polishing prompt. Empty uses only the built-in instructions.
+	CustomPolishPrompt string `json:"customPolishPrompt,omitempty"`
 	// Punctuation chooses how polished text is punctuated. It is used only
 	// while Polish is on. Profiles written before it existed load smart.
 	Punctuation domain.Punctuation `json:"punctuation,omitempty"`
@@ -123,7 +127,32 @@ const (
 	// PolishCloud sends text, recalled terms and enabled context to
 	// the connected provider; disabled context sources stay on the device.
 	PolishCloud PolishEngine = "cloud"
+
+	// LocalPolishContextTokens is the total context budget of the local GGUF rewriter.
+	LocalPolishContextTokens = 4096
+	// MaxLocalCustomPolishPromptRunes bounds custom prompt injection for the local
+	// model so built-in instructions, reference context, source and output stay inside
+	// the 4096-token budget.
+	MaxLocalCustomPolishPromptRunes = 1000
+	// MaxCloudCustomPolishPromptRunes bounds stored custom polishing prompts.
+	MaxCloudCustomPolishPromptRunes = 4000
 )
+
+// ClampCustomPolishPrompt trims surrounding whitespace and caps text at limit runes.
+func ClampCustomPolishPrompt(prompt string, limit int) string {
+	prompt = strings.TrimSpace(prompt)
+	if limit <= 0 || utf8.RuneCountInString(prompt) <= limit {
+		return prompt
+	}
+	count := 0
+	for i := range prompt {
+		if count == limit {
+			return strings.TrimSpace(prompt[:i])
+		}
+		count++
+	}
+	return prompt
+}
 
 // PreferencesVersion is the current schema; older files are migrated.
 const PreferencesVersion = 1
@@ -228,6 +257,10 @@ func (p Preferences) Normalize(platform string) (Preferences, []string) {
 	if selection, changed := p.Selection.normalize(); changed {
 		p.Selection = selection
 		repaired = append(repaired, "selection")
+	}
+	if utf8.RuneCountInString(p.CustomPolishPrompt) > MaxCloudCustomPolishPromptRunes {
+		p.CustomPolishPrompt = ClampCustomPolishPrompt(p.CustomPolishPrompt, MaxCloudCustomPolishPromptRunes)
+		repaired = append(repaired, "customPolishPrompt")
 	}
 	if next := p.WithAccountDisplay(p.AccountIssuer, p.AccountSubject, p.AccountName, p.AccountEmail); next.AccountIssuer != p.AccountIssuer || next.AccountSubject != p.AccountSubject || next.AccountName != p.AccountName || next.AccountEmail != p.AccountEmail {
 		p = next

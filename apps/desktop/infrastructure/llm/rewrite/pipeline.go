@@ -124,9 +124,9 @@ func (p *Pipeline) Run(ctx context.Context, req engine.Request, generate Generat
 	}
 	var request prompt.ChatRequest
 	if req.TargetLanguage != "" {
-		request, err = p.recipe.FormatTranslation(edited, req.Scene, req.Punctuation, req.TargetLanguage, c)
+		request, err = p.recipe.FormatTranslationWithCustom(edited, req.Scene, req.Punctuation, req.TargetLanguage, c, req.CustomPrompt)
 	} else {
-		request, err = p.recipe.Format(edited, req.Scene, req.Punctuation, c)
+		request, err = p.recipe.FormatWithCustom(edited, req.Scene, req.Punctuation, c, req.CustomPrompt)
 	}
 	if err != nil {
 		return result, domain.WithDiagnostic(domain.CodeRewriteRejected, domain.PhaseFormatting, domain.ReasonRewritePromptBuild, err)

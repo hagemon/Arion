@@ -374,8 +374,10 @@ func (a *App) rewritePolicy() application.RewritePolicy {
 	if a.prefs.PolishEngine == application.PolishCloud {
 		// The shared stages use one overall cloud deadline (ADR 024).
 		policy.Timeout = cloudRewriteTimeout
+		policy.CustomPrompt = application.ClampCustomPolishPrompt(a.prefs.CustomPolishPrompt, application.MaxCloudCustomPolishPromptRunes)
 	} else {
 		policy.Timeout = rewriting.Timeout(modelruntime.Platform())
+		policy.CustomPrompt = application.ClampCustomPolishPrompt(a.prefs.CustomPolishPrompt, application.MaxLocalCustomPolishPromptRunes)
 	}
 	return policy
 }

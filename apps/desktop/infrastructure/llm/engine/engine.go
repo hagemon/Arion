@@ -28,6 +28,8 @@ type Request struct {
 	Punctuation domain.Punctuation
 	// TargetLanguage selects cross-language translation in the formatting stage.
 	TargetLanguage domain.TranslationLanguage
+	// CustomPrompt is an optional user instruction injected into the formatting stage.
+	CustomPrompt string
 	// Prefill computes the source tokens only and generates nothing.
 	Prefill bool
 }

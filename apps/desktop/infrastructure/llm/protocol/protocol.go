@@ -46,6 +46,8 @@ type Request struct {
 	Punctuation string `json:"punctuation,omitempty"`
 	// TargetLanguage is the translation target language. Empty keeps the source language.
 	TargetLanguage string `json:"targetLanguage,omitempty"`
+	// CustomPrompt is an optional user polishing instruction for the formatting stage.
+	CustomPrompt string `json:"customPrompt,omitempty"`
 	// Cancel.
 	Target uint64 `json:"target,omitempty"`
 }

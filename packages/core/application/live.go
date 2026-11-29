@@ -38,6 +38,8 @@ type RewritePolicy struct {
 	// Punctuation is the polished-text punctuation mode. Empty is smart.
 	// The rewrite after release uses it.
 	Punctuation domain.Punctuation
+	// CustomPrompt is an optional user instruction injected into the formatting stage.
+	CustomPrompt string
 	// Timeout bounds the final rewrite after the user stops.
 	Timeout time.Duration
 }
@@ -304,7 +306,7 @@ func (c *Coordinator) rewriteFinal(r *run, source string, policy RewritePolicy) 
 	rc := r.contextFor(contextWait)
 	previous := c.previousStableSource(r, source)
 	request := snapshotRewriteRequest(ports.RewriteRequest{Identity: r.identity, Text: source, PreviousText: previous,
-		Scene: string(domain.ModelScene(domain.Scene(policy.Scene), source)), Punctuation: string(policy.Punctuation), TargetLanguage: string(policy.TargetLanguage), Terms: policy.termsForFinal(source, previous), Context: rc})
+		Scene: string(domain.ModelScene(domain.Scene(policy.Scene), source)), Punctuation: string(policy.Punctuation), TargetLanguage: string(policy.TargetLanguage), CustomPrompt: policy.CustomPrompt, Terms: policy.termsForFinal(source, previous), Context: rc})
 	c.emit(r, contracts.Event{Envelope: contracts.Envelope{Kind: contracts.RewriteStarted}, State: domain.Finalizing})
 	started := time.Now()
 	result, err := c.deps.Rewriter.Rewrite(ctx, request)

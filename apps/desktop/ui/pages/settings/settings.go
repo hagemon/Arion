@@ -526,6 +526,8 @@ func (p *Page) modelSection(c *ui.Context, store runtime.Store, tokens theme.Tok
 					polish.Punctuation(c, store, tokens)
 					kit.Divider(c, tokens)
 					polish.MatchApp(c, store, tokens)
+					kit.Divider(c, tokens)
+					polish.CustomPrompt(c, store, tokens)
 				})
 			})
 			kit.Group(c, tokens, messages.Text(copy.ContextGroup), func() { polish.Context(c, store, tokens) })

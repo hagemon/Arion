@@ -394,3 +394,13 @@ func (c Catalog) FeedbackPrompt(url, version, platform string) string {
 func (c Catalog) FeedbackDemoAsk(agent string) string {
 	return c.format(FormatFeedbackDemoAsk, "agent", agent)
 }
+
+// PolishPromptLocalBudget formats the local model context budget and injectable limit.
+func (c Catalog) PolishPromptLocalBudget(contextTokens, used, limit int) string {
+	return c.format(FormatPolishPromptLocalBudget, "context", c.Count(contextTokens), "used", c.Count(used), "limit", c.Count(limit))
+}
+
+// PolishPromptCloudBudget formats the custom prompt length for cloud polishing.
+func (c Catalog) PolishPromptCloudBudget(used, limit int) string {
+	return c.format(FormatPolishPromptCloudBudget, "used", c.Count(used), "limit", c.Count(limit))
+}

@@ -814,4 +814,14 @@ const (
 	WhatsNewDemoPrompt      Key = "WhatsNewDemoPrompt"
 	WhatsNewDemoTerm        Key = "WhatsNewDemoTerm"
 	FormatWhatsNewVersion   Key = "FormatWhatsNewVersion"
+
+	// Custom polishing prompt.
+	PolishCustomPromptGroup       Key = "PolishCustomPromptGroup"
+	PolishCustomPromptLabel       Key = "PolishCustomPromptLabel"
+	PolishCustomPromptDetail      Key = "PolishCustomPromptDetail"
+	PolishCustomPromptPlaceholder Key = "PolishCustomPromptPlaceholder"
+	PolishCustomPromptClear       Key = "PolishCustomPromptClear"
+	FormatPolishPromptLocalBudget Key = "FormatPolishPromptLocalBudget"
+	FormatPolishPromptCloudBudget Key = "FormatPolishPromptCloudBudget"
+	PolishPromptLocalTruncated    Key = "PolishPromptLocalTruncated"
 )

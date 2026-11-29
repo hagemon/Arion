@@ -785,5 +785,13 @@
   "WhatsNewDraftPhrase": "Thursday's quarterly review",
   "WhatsNewDemoPhrase": "retrieval-augmented generation",
   "WhatsNewDemoPrompt": "Explain this: retrieval-augmented generation",
-  "WhatsNewDemoTerm": "pgvector"
+  "WhatsNewDemoTerm": "pgvector",
+  "PolishCustomPromptGroup": "Custom prompt",
+  "PolishCustomPromptLabel": "Custom prompt",
+  "PolishCustomPromptDetail": "Optional instructions injected into polishing to control tone, wording, and formatting.",
+  "PolishCustomPromptPlaceholder": "e.g., Keep it concise, use bullet points for action items, preserve English technical terms.",
+  "PolishCustomPromptClear": "Clear",
+  "FormatPolishPromptLocalBudget": "Local model context: {context} tokens · Injectable limit: {used} / {limit} chars",
+  "FormatPolishPromptCloudBudget": "Length: {used} / {limit} chars",
+  "PolishPromptLocalTruncated": "Characters beyond the local limit are ignored when using the local model."
 }

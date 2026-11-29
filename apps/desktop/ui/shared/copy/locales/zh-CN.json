@@ -785,5 +785,13 @@
   "WhatsNewDraftPhrase": "Thursday's quarterly review",
   "WhatsNewDemoPhrase": "retrieval-augmented generation",
   "WhatsNewDemoPrompt": "Explain this: retrieval-augmented generation",
-  "WhatsNewDemoTerm": "pgvector"
+  "WhatsNewDemoTerm": "pgvector",
+  "PolishCustomPromptGroup": "自定义提示词",
+  "PolishCustomPromptLabel": "自定义提示词",
+  "PolishCustomPromptDetail": "开启润色后注入的额外要求，用于控制润色后的语气、措辞和输出格式。",
+  "PolishCustomPromptPlaceholder": "例如：保持简洁客观，行动项分点列出，保留英文专业术语。",
+  "PolishCustomPromptClear": "清空",
+  "FormatPolishPromptLocalBudget": "本地模型上下文 {context} tokens · 可注入长度：{used} / {limit} 字",
+  "FormatPolishPromptCloudBudget": "已输入：{used} / {limit} 字",
+  "PolishPromptLocalTruncated": "超出本地模型可注入上限的部分在本地润色时不会被注入。"
 }
