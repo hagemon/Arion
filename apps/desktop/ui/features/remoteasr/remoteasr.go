@@ -15,20 +15,21 @@ import (
 	"github.com/egoist/mygo/ui"
 )
 
-// State keeps transient form drafts and one-shot test feedback for the remote
-// recognition and local service controls.
+// State keeps transient form drafts and one-shot test/validation feedback for
+// the remote recognition and local service controls.
 type State struct {
 	initialized    bool
 	ClientURL      string
 	ClientTicket   string
 	ServerPort     string
 	ShowTestResult bool
+	PortError      string
 	lastClientURL  string
 	lastPort       int
 	wasPaired      bool
 }
 
-// Reset clears form synchronization and one-shot test status when leaving a view.
+// Reset clears form synchronization and one-shot status when leaving a view.
 func (s *State) Reset() {
 	*s = State{}
 }
@@ -57,6 +58,7 @@ func (s *State) syncFrom(store runtime.Store) {
 	if port != s.lastPort {
 		s.ServerPort = strconv.Itoa(port)
 		s.lastPort = port
+		s.PortError = ""
 	}
 	if paired && !s.wasPaired {
 		s.ClientTicket = ""
@@ -98,12 +100,24 @@ func ServerCard(c *ui.Context, store runtime.Store, tokens theme.Tokens, state *
 	if savedPort <= 0 {
 		savedPort = runtime.DefaultRemoteASRPort
 	}
+	prevPortInput := state.ServerPort
 	port := parsePort(state.ServerPort)
-	dirtyPort := port != savedPort
+	dirtyPort := strings.TrimSpace(state.ServerPort) != strconv.Itoa(savedPort)
+
+	portErr := state.PortError
+	if portErr == "" && isPortFailure(st.ServerFailure) {
+		portErr = serverFailureText(messages, st.ServerFailure)
+	}
+
+	// Only report an error state when the server actually failed to start or run.
+	// While starting up (enabled with no failure yet), show Running to avoid a
+	// brief false error flash before net.Listen completes.
+	hasServerError := st.ServerFailure != "" && !st.ServerRunning
 
 	kit.Card(c.Key("remote-asr-server-card"), tokens).Children(func() {
 		kit.TipRow(c, tokens, messages.Text(copy.RemoteASRServerEnable), messages.Text(copy.RemoteASRServerDetail), func() {
 			if ui.Switch(c.Key("remote-asr-server-enable"), &enabled).Label(messages.Text(copy.RemoteASRServerEnable)).Changed() {
+				state.PortError = ""
 				applyPort := port
 				if applyPort < 1 || applyPort > 65535 {
 					applyPort = savedPort
@@ -113,7 +127,13 @@ func ServerCard(c *ui.Context, store runtime.Store, tokens theme.Tokens, state *
 		})
 		kit.Disclosure(c.Key("remote-asr-server-details"), enabled, func() {
 			kit.Divider(c, tokens)
-			kit.Row(c, tokens, messages.Text(copy.RemoteASRServerPortLabel), "", func() {
+			kit.RowFrame(ui.Row(c)).Gap(16).AlignItems(ui.Center).Children(func() {
+				ui.Column(c).Grow(1).Shrink(1).Gap(2).Children(func() {
+					ui.Text(c, messages.Text(copy.RemoteASRServerPortLabel)).FontSize(theme.Body).FontWeight(500)
+					if portErr != "" {
+						ui.Text(c, portErr).FontSize(theme.Caption).TextColor(tokens.Danger)
+					}
+				})
 				ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
 					ui.TextInput(c.Key("remote-asr-server-port"), &state.ServerPort).
 						Placeholder(messages.Text(copy.RemoteASRServerPortPlaceholder)).
@@ -123,24 +143,36 @@ func ServerCard(c *ui.Context, store runtime.Store, tokens theme.Tokens, state *
 						saveVariant = kit.Primary
 					}
 					if kit.Button(c.Key("remote-asr-server-save"), tokens, saveVariant, messages.Text(copy.RemoteASRServerApply), dirtyPort).Clicked() {
-						store.Actions.ConfigureRemoteASRServer(true, port)
+						if port < 1 || port > 65535 {
+							state.PortError = messages.Text(copy.RemoteASRServerFailPort)
+						} else {
+							state.PortError = ""
+							store.Actions.ConfigureRemoteASRServer(true, port)
+						}
 					}
 				})
 			})
+			if state.ServerPort != prevPortInput {
+				state.PortError = ""
+			}
+
 			kit.Divider(c, tokens)
 			statusDetail := ""
-			if st.ServerRunning && st.ServerHostFingerprint != "" {
+			if hasServerError {
+				if !isPortFailure(st.ServerFailure) {
+					statusDetail = serverFailureText(messages, st.ServerFailure)
+				}
+			} else if st.ServerHostFingerprint != "" {
 				statusDetail = messages.RemoteASRServerFingerprint(st.ServerHostFingerprint)
-			} else if !st.ServerRunning {
-				statusDetail = serverFailureText(messages, st.ServerFailure)
 			}
 			kit.Row(c, tokens, messages.Text(copy.RemoteASRServerStatusLabel), statusDetail, func() {
-				if st.ServerRunning {
-					kit.Status(c, tokens, icons.CircleCheck, tokens.Success, messages.Text(copy.RemoteASRServerRunning))
-				} else {
+				if hasServerError {
 					kit.Status(c, tokens, icons.TriangleAlert, tokens.Danger, messages.Text(copy.RemoteASRServerError))
+				} else {
+					kit.Status(c, tokens, icons.CircleCheck, tokens.Success, messages.Text(copy.RemoteASRServerRunning))
 				}
 			})
+
 			kit.Divider(c, tokens)
 			kit.Row(c, tokens, messages.Text(copy.RemoteASRServerPairTitle), "", func() {
 				if kit.Button(c.Key("remote-asr-server-gen-ticket"), tokens, kit.Outline, messages.Text(copy.RemoteASRServerGenerateTicket), st.ServerRunning).Clicked() {
@@ -232,7 +264,7 @@ func ClientConfig(c *ui.Context, store runtime.Store, tokens theme.Tokens, state
 						Placeholder(messages.Text(copy.RemoteASRURLPlaceholder)).
 						Label(messages.Text(copy.RemoteASRURLLabel)).Width(w)
 					if dirtyAddr {
-						if kit.Button(c.Key("remote-asr-client-save-addr"), tokens, kit.Primary, messages.Text(copy.RemoteASRSaveAddress), strings.TrimSpace(state.ClientURL) != "" && !busy).Clicked() {
+						if kit.Button(c.Key("remote-asr-client-save-addr"), tokens, kit.Outline, messages.Text(copy.RemoteASRSaveAddress), strings.TrimSpace(state.ClientURL) != "" && !busy).Clicked() {
 							state.ShowTestResult = false
 							store.Actions.UpdateRemoteASRAddress(state.ClientURL)
 						}
@@ -267,21 +299,9 @@ func ClientConfig(c *ui.Context, store runtime.Store, tokens theme.Tokens, state
 			}
 
 			kit.RowFrame(ui.Row(c)).Gap(8).AlignItems(ui.Center).Children(func() {
-				kit.Status(c, tokens, icons.CircleCheck, tokens.Success, messages.Text(copy.RemoteASRPairedLabel))
+				pairedRowStatus(c, store, tokens, state)
 				ui.Spacer(c)
-				if st.ClientTesting {
-					ui.Spinner(c).Size(14, 14)
-				} else if state.ShowTestResult {
-					switch st.ClientStatus {
-					case runtime.RemoteASRTestOK:
-						kit.Status(c, tokens, icons.CircleCheck, tokens.Success, messages.Text(copy.RemoteASRTestOK))
-					case runtime.RemoteASRTestModelNotReady:
-						kit.Status(c, tokens, icons.TriangleAlert, tokens.Warning, messages.Text(copy.RemoteASRTestFailed))
-					case runtime.RemoteASRTestUnauthorized, runtime.RemoteASRTestUnreachable, runtime.RemoteASRTestInvalidURL, runtime.RemoteASRStoreFailed:
-						kit.Status(c, tokens, icons.TriangleAlert, tokens.Danger, messages.Text(copy.RemoteASRTestFailed))
-					}
-				}
-				if kit.Button(c.Key("remote-asr-client-test"), tokens, kit.Outline, messages.Text(copy.RemoteASRTest), strings.TrimSpace(state.ClientURL) != "" && !busy).Clicked() {
+				if kit.Button(c.Key("remote-asr-client-test"), tokens, kit.Primary, messages.Text(copy.RemoteASRTest), strings.TrimSpace(state.ClientURL) != "" && !busy).Clicked() {
 					state.ShowTestResult = true
 					store.Actions.TestRemoteASRClient(state.ClientURL)
 				}
@@ -293,7 +313,9 @@ func ClientConfig(c *ui.Context, store runtime.Store, tokens theme.Tokens, state
 				}
 			})
 		})
-		clientNotice(c, store, tokens, state, paired)
+		if !paired {
+			pairNotice(c, store, tokens)
+		}
 		if !compact {
 			ui.Text(c, messages.Text(copy.RemoteASRClientDetail)).FontSize(theme.Caption).TextColor(tokens.Muted).Margin(0, 4)
 		}
@@ -306,30 +328,64 @@ func ClientConfig(c *ui.Context, store runtime.Store, tokens theme.Tokens, state
 	kit.Group(c, tokens, messages.Text(copy.RemoteASRClientGroup), body)
 }
 
-func clientNotice(c *ui.Context, store runtime.Store, tokens theme.Tokens, state *State, paired bool) {
+func pairedRowStatus(c *ui.Context, store runtime.Store, tokens theme.Tokens, state *State) {
 	messages := store.Copy()
 	st := store.State.RemoteASR
-	if st.ClientPairing || st.ClientTesting {
+	if st.ClientTesting {
+		ui.Row(c.Key("remote-asr-testing")).Gap(6).AlignItems(ui.Center).Children(func() {
+			ui.Spinner(c).Size(13, 13)
+			ui.Text(c, messages.Text(copy.RemoteASRTesting)).FontSize(theme.Caption).TextColor(tokens.Muted).SingleLine()
+		})
 		return
 	}
-	if paired && !state.ShowTestResult {
+	if state.ShowTestResult {
+		switch st.ClientStatus {
+		case runtime.RemoteASRTestModelNotReady:
+			kit.Status(c, tokens, icons.TriangleAlert, tokens.Warning, messages.Text(copy.RemoteASRTestModelNotReady))
+			return
+		case runtime.RemoteASRTestUnauthorized:
+			kit.Status(c, tokens, icons.TriangleAlert, tokens.Danger, messages.Text(copy.RemoteASRTestUnauthorized))
+			return
+		case runtime.RemoteASRTestUnreachable:
+			kit.Status(c, tokens, icons.TriangleAlert, tokens.Danger, messages.Text(copy.RemoteASRTestUnreachable))
+			return
+		case runtime.RemoteASRTestInvalidURL:
+			kit.Status(c, tokens, icons.TriangleAlert, tokens.Danger, messages.Text(copy.RemoteASRTestInvalidURL))
+			return
+		case runtime.RemoteASRStoreFailed:
+			kit.Status(c, tokens, icons.TriangleAlert, tokens.Danger, messages.Text(copy.RemoteASRFailStore))
+			return
+		}
+	}
+	kit.Status(c, tokens, icons.CircleCheck, tokens.Success, messages.Text(copy.RemoteASRPairedLabel))
+}
+
+func pairNotice(c *ui.Context, store runtime.Store, tokens theme.Tokens) {
+	messages := store.Copy()
+	st := store.State.RemoteASR
+	if st.ClientPairing {
 		return
 	}
 	switch st.ClientStatus {
-	case runtime.RemoteASRTestModelNotReady:
-		kit.Notice(c.Key("remote-asr-client-notice"), tokens, tokens.Warning, messages.Text(copy.RemoteASRTestModelNotReady), nil).Padding(0, 4)
 	case runtime.RemoteASRPairInvalidTicket:
 		kit.Notice(c.Key("remote-asr-client-notice"), tokens, tokens.Danger, messages.Text(copy.RemoteASRPairInvalidTicket), nil).Padding(0, 4)
 	case runtime.RemoteASRPairRejected:
 		kit.Notice(c.Key("remote-asr-client-notice"), tokens, tokens.Danger, messages.Text(copy.RemoteASRPairRejected), nil).Padding(0, 4)
-	case runtime.RemoteASRTestUnauthorized:
-		kit.Notice(c.Key("remote-asr-client-notice"), tokens, tokens.Danger, messages.Text(copy.RemoteASRTestUnauthorized), nil).Padding(0, 4)
 	case runtime.RemoteASRTestUnreachable:
 		kit.Notice(c.Key("remote-asr-client-notice"), tokens, tokens.Danger, messages.Text(copy.RemoteASRTestUnreachable), nil).Padding(0, 4)
 	case runtime.RemoteASRTestInvalidURL:
 		kit.Notice(c.Key("remote-asr-client-notice"), tokens, tokens.Danger, messages.Text(copy.RemoteASRTestInvalidURL), nil).Padding(0, 4)
 	case runtime.RemoteASRStoreFailed:
 		kit.Notice(c.Key("remote-asr-client-notice"), tokens, tokens.Danger, messages.Text(copy.RemoteASRFailStore), nil).Padding(0, 4)
+	}
+}
+
+func isPortFailure(failure string) bool {
+	switch failure {
+	case runtime.RemoteASRServerFailPort, runtime.RemoteASRServerFailPortInUse, runtime.RemoteASRServerFailListen:
+		return true
+	default:
+		return false
 	}
 }
 
