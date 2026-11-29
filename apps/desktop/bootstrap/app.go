@@ -270,7 +270,7 @@ func New(opts Options) (*App, error) {
 	// or the user presses Escape (IME-A03).
 	// Development must not take over the installed IME socket, preferences,
 	// encrypted learning or vocabulary projection owned by the release.
-	if !mygo.IsDev() {
+	if !mygo.IsDev() && !isBetaBuild() {
 		a.ime = a.platform.NewInputMethod(func() {
 			a.core.CancelMode(domain.SystemIMEMode)
 		}, func() {
