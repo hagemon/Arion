@@ -12,6 +12,7 @@ import (
 	"arion.local/desktop/ui/features/holdkey"
 	"arion.local/desktop/ui/features/permissions"
 	"arion.local/desktop/ui/features/polish"
+	"arion.local/desktop/ui/features/remoteasr"
 	"arion.local/desktop/ui/features/selection"
 	"arion.local/desktop/ui/features/signin"
 	"arion.local/desktop/ui/features/uilanguage"
@@ -47,6 +48,7 @@ type Page struct {
 	chosen            runtime.HoldKey
 	switched          time.Time
 	cloud             cloud.Nav
+	remoteASR         remoteasr.State
 	signin            signin.Choice
 	// cloudOpen is the cloud setup layer of the polish step.
 	cloudOpen bool
@@ -142,6 +144,12 @@ func (p *Page) Render(c *ui.Context, store runtime.Store) {
 						button.TextColor(tokens.Muted)
 					}
 					button.OnClick(func() { p.move(c, 1, store) })
+				case onboarding.Model:
+					label, variant := messages.Text(copy.Continue), kit.Primary
+					if state.Preferences.RemoteASR.ClientEnabled && !state.RemoteASR.ClientPaired(state.Preferences.RemoteASR) {
+						label, variant = messages.Text(copy.Skip), kit.Ghost
+					}
+					kit.Button(c.Key("next"), tokens, variant, label, onboarding.Ready(step, state)).OnClick(func() { p.move(c, 1, store) })
 				case onboarding.Polish:
 					if p.cloudOpen {
 						label, variant := messages.Text(copy.Continue), kit.Primary
@@ -226,6 +234,9 @@ func (p *Page) sync(c *ui.Context, store runtime.Store, step onboarding.Step) {
 	if step != onboarding.Polish {
 		p.cloudOpen = false
 	}
+	if step != onboarding.Model {
+		p.remoteASR.Reset()
+	}
 }
 
 // Close releases resources if the window closes mid-flow.
@@ -259,9 +270,18 @@ func (p *Page) step(c *ui.Context, store runtime.Store, tokens theme.Tokens, ste
 			p.account(c, store, tokens)
 		}
 	case onboarding.Model:
-		heading(c, tokens, messages.Text(copy.OnbModelTitle), messages.Text(copy.OnbModelBody))
+		body := messages.Text(copy.OnbModelBody)
+		if state.Preferences.RemoteASR.ClientEnabled {
+			body = messages.Text(copy.OnbModelRemoteBody)
+		}
+		heading(c, tokens, messages.Text(copy.OnbModelTitle), body)
 		ui.Column(c).Width(Content).Gap(12).Children(func() {
-			modelcard.Render(c, store, tokens, true)
+			remoteasr.SourceCard(c, store, tokens)
+			if state.Preferences.RemoteASR.ClientEnabled {
+				remoteasr.ClientConfig(c, store, tokens, &p.remoteASR, true)
+			} else {
+				modelcard.Render(c, store, tokens, true)
+			}
 		})
 	case onboarding.Polish:
 		if p.cloudOpen {
@@ -365,8 +385,14 @@ func (p *Page) permissions(c *ui.Context, store runtime.Store, tokens theme.Toke
 }
 
 func (p *Page) practiceField(c *ui.Context, store runtime.Store, tokens theme.Tokens, messages copy.Catalog, text *string) {
-	if store.State.Model.State == runtime.ModelReady {
+	if runtime.RecognitionReady(store.State) {
 		ui.TextArea(c.Key("practice"), text).Label(messages.Text(copy.OnbTryPlaceholder)).Placeholder(messages.Text(copy.OnbTryPlaceholder)).Height(96)
+		return
+	}
+	if store.State.Preferences.RemoteASR.ClientEnabled {
+		kit.Card(c, tokens).Children(func() {
+			kit.Empty(c, tokens, messages.Text(copy.OnbRemoteUnpairedHint))
+		})
 		return
 	}
 	modelcard.Render(c, store, tokens, true)

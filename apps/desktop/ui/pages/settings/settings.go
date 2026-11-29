@@ -487,6 +487,7 @@ func (p *Page) modelTitle(store runtime.Store) string {
 func (p *Page) modelBack() {
 	if p.model != modelCloud || !p.cloud.Back() {
 		p.model = modelIndex
+		p.remoteASR.Reset()
 	}
 }
 
@@ -507,6 +508,7 @@ func (p *Page) modelSection(c *ui.Context, store runtime.Store, tokens theme.Tok
 					source = messages.Text(copy.PanelChosen)
 				}
 				if kit.LinkRow(c.Key("recognition"), tokens, messages.Text(copy.ModelRecognitionPage), source, nil) {
+					p.remoteASR.Reset()
 					p.model = modelRecognition
 				}
 				if !store.State.Preferences.RemoteASR.ClientEnabled && (model.Busy(store.State.Model) || store.State.Model.State == runtime.ModelFailed) {
@@ -538,7 +540,7 @@ func (p *Page) modelSection(c *ui.Context, store runtime.Store, tokens theme.Tok
 	case modelRecognition:
 		remoteasr.SourceCard(c, store, tokens)
 		if store.State.Preferences.RemoteASR.ClientEnabled {
-			remoteasr.ClientConfig(c, store, tokens, &p.remoteASR)
+			remoteasr.ClientConfig(c, store, tokens, &p.remoteASR, false)
 		} else {
 			modelcard.Render(c, store, tokens, false)
 			if hasOthers(store) {

@@ -43,6 +43,9 @@ func Ready(step Step, s *runtime.State) bool {
 	case Welcome:
 		return !s.Account.Busy()
 	case Model:
+		if s.Preferences.RemoteASR.ClientEnabled {
+			return !s.RemoteASR.ClientPairing && !s.RemoteASR.ClientTesting
+		}
 		return s.Model.State == runtime.ModelReady || s.Model.State == runtime.ModelProvisioning || s.Model.State == runtime.ModelLoading
 	case Polish:
 		if !runtime.PolishOn(s) || s.Preferences.PolishEngine == runtime.PolishCloud {
@@ -52,7 +55,8 @@ func Ready(step Step, s *runtime.State) bool {
 	case Permissions:
 		return s.Permissions.Microphone == runtime.ConsentGranted && s.Permissions.Accessibility == runtime.ConsentGranted
 	case Dictate, Translate:
-		return s.Model.State == runtime.ModelReady && s.Hold.Active &&
+		modelOK := s.Model.State == runtime.ModelReady || s.Preferences.RemoteASR.ClientEnabled
+		return modelOK && s.Hold.Active &&
 			s.Permissions.Microphone == runtime.ConsentGranted && s.Permissions.Accessibility == runtime.ConsentGranted && !s.Dictation.Active()
 	}
 	// Selection is entered only from a ready practice step. It needs neither
