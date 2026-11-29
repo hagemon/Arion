@@ -41,3 +41,19 @@ func TestDevelopmentDoesNotLoadReleaseProfileOrInstalledInputMethod(t *testing.T
 		t.Fatalf("release profile changed: %q %v", got, err)
 	}
 }
+
+func TestBetaBuildIsolatesProfileFromRelease(t *testing.T) {
+	if !isBetaExecutablePath("/Applications/Arion Beta.app/Contents/MacOS/Arion Beta") {
+		t.Fatal("expected Arion Beta.app path to be detected as beta")
+	}
+	if isBetaExecutablePath("/Applications/Arion.app/Contents/MacOS/Arion") {
+		t.Fatal("official Arion.app path must not be detected as beta")
+	}
+	t.Setenv("ARION_BETA", "1")
+	if got := desktopProfile(false); got != "Arion Beta" {
+		t.Fatalf("desktopProfile(false) with ARION_BETA=1 = %q, want %q", got, "Arion Beta")
+	}
+	if got := desktopProfile(true); got != "Arion Dev" {
+		t.Fatalf("desktopProfile(true) = %q, want %q", got, "Arion Dev")
+	}
+}

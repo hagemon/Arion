@@ -86,17 +86,23 @@ func (r *recorder) SetUsageSharing(share bool) {
 	r.call(map[bool]string{true: "usage:share", false: "usage:private"}[share])
 }
 func (r *recorder) ListCloudModels() { r.call("cloud-models") }
-func (r *recorder) SaveRemoteASRClient(enabled bool, url, secret string) {
-	r.call("remote-asr-client-save:" + url)
+func (r *recorder) SetRemoteASRClientEnabled(enabled bool) {
+	r.call("remote-asr-client-enabled")
 }
-func (r *recorder) ClearRemoteASRClient() { r.call("remote-asr-client-clear") }
-func (r *recorder) TestRemoteASRClient(url, secret string) {
-	r.call("remote-asr-client-test:" + url)
+func (r *recorder) PairRemoteASR(rawURL, ticket string) {
+	r.call("remote-asr-pair:" + rawURL)
 }
-func (r *recorder) ConfigureRemoteASRServer(enabled bool, port int, secret string) {
+func (r *recorder) UpdateRemoteASRAddress(rawURL string) {
+	r.call("remote-asr-addr:" + rawURL)
+}
+func (r *recorder) UnpairRemoteASR()                 { r.call("remote-asr-unpair") }
+func (r *recorder) TestRemoteASRClient(rawURL string) { r.call("remote-asr-test:" + rawURL) }
+func (r *recorder) ConfigureRemoteASRServer(enabled bool, port int) {
 	r.call("remote-asr-server-config")
 }
-func (r *recorder) GenerateRemoteASRServerKey() { r.call("remote-asr-server-gen") }
+func (r *recorder) CreateRemoteASRPairingTicket()    { r.call("remote-asr-ticket-create") }
+func (r *recorder) CancelRemoteASRPairingTicket()    { r.call("remote-asr-ticket-cancel") }
+func (r *recorder) RevokeRemoteASRDevice(id string)  { r.call("remote-asr-revoke:" + id) }
 func (r *recorder) ConnectCloudKey(provider, key, baseURL string) {
 	r.call("cloud-key:" + provider + ":" + key)
 	if baseURL != "" {

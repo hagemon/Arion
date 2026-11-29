@@ -1,10 +1,10 @@
 // Package remoteasr presents recognition source selection (local vs remote),
-// the local model's optional service toggle, and remote model configuration
-// inside Settings › Speech & Polish › Recognition model.
+// the local model's optional service toggle with one-time ticket pairing and
+// paired device management, and remote model pairing/configuration inside
+// Settings › Speech & Polish › Recognition model.
 package remoteasr
 
 import (
-	"fmt"
 	"strconv"
 	"strings"
 
@@ -20,12 +20,11 @@ import (
 type State struct {
 	initialized   bool
 	ClientURL     string
-	ClientKey     string
+	ClientTicket  string
 	ServerPort    string
-	ServerKey     string
-	lastServerKey string
 	lastClientURL string
 	lastPort      int
+	wasPaired     bool
 }
 
 // Reset clears form synchronization so the next visit reloads from runtime state.
@@ -40,19 +39,15 @@ func (s *State) syncFrom(store runtime.Store) {
 	if port <= 0 {
 		port = runtime.DefaultRemoteASRPort
 	}
+	paired := st.ClientPaired(prefs)
 	if !s.initialized {
 		s.initialized = true
 		s.ClientURL = prefs.RemoteURL
 		s.ServerPort = strconv.Itoa(port)
-		s.ServerKey = st.ServerKey
 		s.lastClientURL = prefs.RemoteURL
 		s.lastPort = port
-		s.lastServerKey = st.ServerKey
+		s.wasPaired = paired
 		return
-	}
-	if st.ServerKey != s.lastServerKey {
-		s.ServerKey = st.ServerKey
-		s.lastServerKey = st.ServerKey
 	}
 	if prefs.RemoteURL != s.lastClientURL {
 		s.ClientURL = prefs.RemoteURL
@@ -62,6 +57,10 @@ func (s *State) syncFrom(store runtime.Store) {
 		s.ServerPort = strconv.Itoa(port)
 		s.lastPort = port
 	}
+	if paired && !s.wasPaired {
+		s.ClientTicket = ""
+	}
+	s.wasPaired = paired
 }
 
 // SourceCard lets the user switch between the local recognition model and a
@@ -79,7 +78,7 @@ func SourceCard(c *ui.Context, store runtime.Store, tokens theme.Tokens) {
 				messages.Text(copy.RemoteASRSourceLocal),
 				messages.Text(copy.RemoteASRSourceRemote),
 			).Label(messages.Text(copy.RemoteASRSourceLabel)).Changed() {
-				store.Actions.SaveRemoteASRClient(selected == 1, prefs.RemoteURL, "")
+				store.Actions.SetRemoteASRClientEnabled(selected == 1)
 			}
 		})
 	})
@@ -101,24 +100,30 @@ func ServerCard(c *ui.Context, store runtime.Store, tokens theme.Tokens, state *
 			displayPort = runtime.DefaultRemoteASRPort
 		}
 	}
-	serviceURL := fmt.Sprintf("http(s)://your-ip-or-domain:%d/v1/asr/transcribe", displayPort)
+	connectHint := messages.RemoteASRServerConnectHint(displayPort)
+	if st.ServerHostFingerprint != "" {
+		connectHint = messages.RemoteASRServerConnectHostID(displayPort, st.ServerHostFingerprint)
+	}
 
 	kit.Card(c.Key("remote-asr-server-card"), tokens).Children(func() {
 		kit.TipRow(c, tokens, messages.Text(copy.RemoteASRServerEnable), messages.Text(copy.RemoteASRServerDetail), func() {
 			if ui.Switch(c.Key("remote-asr-server-enable"), &enabled).Label(messages.Text(copy.RemoteASRServerEnable)).Changed() {
-				store.Actions.ConfigureRemoteASRServer(enabled, displayPort, state.ServerKey)
+				store.Actions.ConfigureRemoteASRServer(enabled, displayPort)
 			}
 		})
 		kit.Disclosure(c.Key("remote-asr-server-details"), enabled, func() {
 			kit.Divider(c, tokens)
 			ui.Column(c).Padding(14, 16).Gap(10).Children(func() {
-				ui.Row(c).Gap(12).AlignItems(ui.Center).Children(func() {
+				ui.Row(c).Gap(8).AlignItems(ui.End).Children(func() {
 					ui.Column(c).Gap(4).Children(func() {
 						ui.Text(c, messages.Text(copy.RemoteASRServerPortLabel)).FontSize(theme.Caption).TextColor(tokens.Muted)
 						ui.TextInput(c.Key("remote-asr-server-port"), &state.ServerPort).
 							Placeholder(messages.Text(copy.RemoteASRServerPortPlaceholder)).
-							Label(messages.Text(copy.RemoteASRServerPortLabel)).Width(120)
+							Label(messages.Text(copy.RemoteASRServerPortLabel)).Width(110)
 					})
+					if kit.Button(c.Key("remote-asr-server-save"), tokens, kit.Primary, messages.Text(copy.RemoteASRServerApply), true).Clicked() {
+						store.Actions.ConfigureRemoteASRServer(prefs.ServerEnabled, port)
+					}
 					ui.Spacer(c)
 					if st.ServerRunning {
 						kit.Status(c, tokens, icons.Check, tokens.AccentInk, messages.Text(copy.RemoteASRServerRunning))
@@ -126,52 +131,67 @@ func ServerCard(c *ui.Context, store runtime.Store, tokens theme.Tokens, state *
 						kit.Status(c, tokens, icons.Power, tokens.Muted, messages.Text(copy.RemoteASRServerStopped))
 					}
 				})
-				ui.Column(c).Gap(4).Children(func() {
-					ui.Text(c, messages.Text(copy.RemoteASRServerKeyLabel)).FontSize(theme.Caption).TextColor(tokens.Muted)
-					ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
-						ui.TextInput(c.Key("remote-asr-server-key"), &state.ServerKey).
-							Placeholder(messages.Text(copy.RemoteASRServerKeyPlaceholder)).
-							Label(messages.Text(copy.RemoteASRServerKeyLabel)).Grow(1).Shrink(1)
-						if kit.Button(c.Key("remote-asr-server-gen"), tokens, kit.Outline, messages.Text(copy.RemoteASRGenerateKey), true).Clicked() {
-							store.Actions.GenerateRemoteASRServerKey()
-						}
-						if kit.Button(c.Key("remote-asr-server-copy-key"), tokens, kit.Outline, messages.Text(copy.RemoteASRCopyKey), strings.TrimSpace(state.ServerKey) != "").Clicked() {
-							store.Actions.CopyText(strings.TrimSpace(state.ServerKey))
-						}
-					})
-				})
-				ui.Column(c).Gap(4).Children(func() {
-					ui.Text(c, messages.Text(copy.RemoteASRServerURLLabel)).FontSize(theme.Caption).TextColor(tokens.Muted)
-					ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
-						ui.Text(c, serviceURL).FontSize(theme.Body).TextColor(tokens.Text).Selectable().Grow(1).Shrink(1)
-						if kit.Button(c.Key("remote-asr-server-copy-url"), tokens, kit.Outline, messages.Text(copy.RemoteASRCopyURL), true).Clicked() {
-							store.Actions.CopyText(serviceURL)
-						}
-					})
-				})
+				ui.Text(c, connectHint).FontSize(theme.Caption).TextColor(tokens.Muted)
+				serverFeedback(c, store, tokens)
+			})
+			kit.Divider(c, tokens)
+			ui.Column(c).Padding(12, 16).Gap(8).Children(func() {
 				ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
-					if kit.Button(c.Key("remote-asr-server-save"), tokens, kit.Primary, messages.Text(copy.RemoteASRServerApply), true).Clicked() {
-						store.Actions.ConfigureRemoteASRServer(prefs.ServerEnabled, port, state.ServerKey)
+					ui.Text(c, messages.Text(copy.RemoteASRServerPairTitle)).FontSize(theme.Body).TextColor(tokens.Text)
+					ui.Spacer(c)
+					if kit.Button(c.Key("remote-asr-server-gen-ticket"), tokens, kit.Outline, messages.Text(copy.RemoteASRServerGenerateTicket), st.ServerRunning).Clicked() {
+						store.Actions.CreateRemoteASRPairingTicket()
 					}
 				})
-				serverFeedback(c, store, tokens)
+				if st.ServerTicketCode != "" {
+					ui.Row(c.Key("remote-asr-ticket-row")).Gap(8).AlignItems(ui.Center).Children(func() {
+						ui.Text(c, st.ServerTicketCode).FontSize(theme.Caption).TextColor(tokens.Text).Selectable().Grow(1).Shrink(1)
+						if kit.Button(c.Key("remote-asr-ticket-copy"), tokens, kit.Primary, messages.Text(copy.RemoteASRServerCopyTicket), true).Clicked() {
+							store.Actions.CopyText(st.ServerTicketCode)
+						}
+						if kit.Button(c.Key("remote-asr-ticket-cancel"), tokens, kit.Ghost, messages.Text(copy.RemoteASRServerCancelTicket), true).Clicked() {
+							store.Actions.CancelRemoteASRPairingTicket()
+						}
+					})
+					ui.Text(c, messages.Text(copy.RemoteASRServerTicketHint)).FontSize(theme.Caption).TextColor(tokens.Muted)
+				}
+			})
+			kit.Divider(c, tokens)
+			ui.Column(c).Padding(12, 16).Gap(8).Children(func() {
+				ui.Text(c, messages.Text(copy.RemoteASRServerDevicesTitle)).FontSize(theme.Caption).TextColor(tokens.Muted)
+				if len(st.ServerDevices) == 0 {
+					ui.Text(c, messages.Text(copy.RemoteASRServerNoDevices)).FontSize(theme.Caption).TextColor(tokens.Muted)
+				} else {
+					for _, dev := range st.ServerDevices {
+						dev := dev
+						meta := messages.RemoteASRDeviceMeta(dev.Fingerprint, dev.PairedAt.Local().Format("2006-01-02 15:04"))
+						ui.Row(c.Key("remote-asr-dev-"+dev.ID)).Gap(8).AlignItems(ui.Center).Children(func() {
+							ui.Column(c).Gap(2).Grow(1).Shrink(1).Children(func() {
+								ui.Text(c, dev.Name).FontSize(theme.Body).TextColor(tokens.Text)
+								ui.Text(c, meta).FontSize(theme.Caption).TextColor(tokens.Muted)
+							})
+							if kit.Button(c.Key("remote-asr-revoke-"+dev.ID), tokens, kit.Ghost, messages.Text(copy.RemoteASRServerRevokeDevice), true).Clicked() {
+								store.Actions.RevokeRemoteASRDevice(dev.ID)
+							}
+						})
+					}
+				}
 			})
 		})
 	})
 }
 
-// ClientConfig renders the remote model configuration card shown when remote
-// recognition is selected.
+// ClientConfig renders the remote model pairing and configuration card shown
+// when remote recognition is selected.
 func ClientConfig(c *ui.Context, store runtime.Store, tokens theme.Tokens, state *State) {
 	state.syncFrom(store)
 	messages := store.Copy()
 	prefs := store.State.Preferences.RemoteASR
 	st := store.State.RemoteASR
+	paired := st.ClientPaired(prefs)
+	busy := st.ClientPairing || st.ClientTesting
 	urlTrimmed := strings.TrimSpace(state.ClientURL)
-	keyTrimmed := strings.TrimSpace(state.ClientKey)
-	hasEffectiveKey := keyTrimmed != "" || st.ClientHasKey
-	canSave := urlTrimmed != "" && hasEffectiveKey && !st.ClientTesting
-	canTest := urlTrimmed != "" && hasEffectiveKey && !st.ClientTesting
+	ticketTrimmed := strings.TrimSpace(state.ClientTicket)
 
 	kit.Group(c, tokens, messages.Text(copy.RemoteASRClientGroup), func() {
 		kit.Card(c.Key("remote-asr-client-card"), tokens).Children(func() {
@@ -182,33 +202,42 @@ func ClientConfig(c *ui.Context, store runtime.Store, tokens theme.Tokens, state
 						Placeholder(messages.Text(copy.RemoteASRURLPlaceholder)).
 						Label(messages.Text(copy.RemoteASRURLLabel))
 				})
-				keyPlaceholder := messages.Text(copy.RemoteASRKeyPlaceholder)
-				if st.ClientHasKey {
-					keyPlaceholder = messages.Text(copy.RemoteASRKeySavedPlaceholder)
-				}
-				ui.Column(c).Gap(4).Children(func() {
-					ui.Text(c, messages.Text(copy.RemoteASRKeyLabel)).FontSize(theme.Caption).TextColor(tokens.Muted)
-					ui.TextInput(c.Key("remote-asr-client-key"), &state.ClientKey).Password().
-						Placeholder(keyPlaceholder).
-						Label(messages.Text(copy.RemoteASRKeyLabel))
-				})
-				ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
-					if kit.Button(c.Key("remote-asr-client-save"), tokens, kit.Primary, messages.Text(copy.RemoteASRSave), canSave).Clicked() {
-						store.Actions.SaveRemoteASRClient(true, state.ClientURL, state.ClientKey)
-						state.ClientKey = ""
-					}
-					if kit.Button(c.Key("remote-asr-client-test"), tokens, kit.Outline, messages.Text(copy.RemoteASRTest), canTest).Clicked() {
-						store.Actions.TestRemoteASRClient(state.ClientURL, state.ClientKey)
-					}
-					if st.ClientHasKey || prefs.RemoteURL != "" {
-						ui.Spacer(c)
-						if kit.Button(c.Key("remote-asr-client-clear"), tokens, kit.Ghost, messages.Text(copy.RemoteASRClear), !st.ClientTesting).Clicked() {
-							state.ClientURL = ""
-							state.ClientKey = ""
-							store.Actions.ClearRemoteASRClient()
+				if !paired {
+					ui.Column(c).Gap(4).Children(func() {
+						ui.Text(c, messages.Text(copy.RemoteASRTicketLabel)).FontSize(theme.Caption).TextColor(tokens.Muted)
+						ui.TextInput(c.Key("remote-asr-client-ticket"), &state.ClientTicket).
+							Placeholder(messages.Text(copy.RemoteASRTicketPlaceholder)).
+							Label(messages.Text(copy.RemoteASRTicketLabel))
+					})
+					ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
+						canPair := urlTrimmed != "" && ticketTrimmed != "" && !busy
+						if kit.Button(c.Key("remote-asr-client-pair"), tokens, kit.Primary, messages.Text(copy.RemoteASRPairAction), canPair).Clicked() {
+							store.Actions.PairRemoteASR(state.ClientURL, state.ClientTicket)
 						}
+					})
+				} else {
+					pairedText := messages.RemoteASRPairedFingerprint(st.ClientServerFingerprint)
+					if prefs.ServerName != "" {
+						pairedText = messages.RemoteASRPairedServer(prefs.ServerName, st.ClientServerFingerprint)
 					}
-				})
+					kit.Status(c, tokens, icons.Check, tokens.AccentInk, pairedText)
+					ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
+						if urlTrimmed != prefs.RemoteURL {
+							if kit.Button(c.Key("remote-asr-client-save-addr"), tokens, kit.Primary, messages.Text(copy.RemoteASRSaveAddress), urlTrimmed != "" && !busy).Clicked() {
+								store.Actions.UpdateRemoteASRAddress(state.ClientURL)
+							}
+						}
+						if kit.Button(c.Key("remote-asr-client-test"), tokens, kit.Outline, messages.Text(copy.RemoteASRTest), urlTrimmed != "" && !busy).Clicked() {
+							store.Actions.TestRemoteASRClient(state.ClientURL)
+						}
+						ui.Spacer(c)
+						if kit.Button(c.Key("remote-asr-client-unpair"), tokens, kit.Ghost, messages.Text(copy.RemoteASRUnpair), !busy).Clicked() {
+							state.ClientURL = ""
+							state.ClientTicket = ""
+							store.Actions.UnpairRemoteASR()
+						}
+					})
+				}
 				clientFeedback(c, store, tokens)
 				ui.Text(c, messages.Text(copy.RemoteASRClientDetail)).FontSize(theme.Caption).TextColor(tokens.Muted)
 			})
@@ -220,6 +249,13 @@ func clientFeedback(c *ui.Context, store runtime.Store, tokens theme.Tokens) {
 	messages := store.Copy()
 	prefs := store.State.Preferences.RemoteASR
 	st := store.State.RemoteASR
+	if st.ClientPairing {
+		ui.Row(c.Key("remote-asr-pairing")).Gap(8).AlignItems(ui.Center).Children(func() {
+			ui.Spinner(c).Size(14, 14)
+			ui.Text(c, messages.Text(copy.RemoteASRPairing)).FontSize(theme.Caption).TextColor(tokens.Muted)
+		})
+		return
+	}
 	if st.ClientTesting {
 		ui.Row(c.Key("remote-asr-testing")).Gap(8).AlignItems(ui.Center).Children(func() {
 			ui.Spinner(c).Size(14, 14)
@@ -228,11 +264,20 @@ func clientFeedback(c *ui.Context, store runtime.Store, tokens theme.Tokens) {
 		return
 	}
 	switch st.ClientStatus {
+	case runtime.RemoteASRPairedOK:
+		kit.Status(c, tokens, icons.Check, tokens.AccentInk, messages.Text(copy.RemoteASRPairedOK))
+		return
 	case runtime.RemoteASRTestOK:
 		kit.Status(c, tokens, icons.Check, tokens.AccentInk, messages.Text(copy.RemoteASRTestOK))
 		return
 	case runtime.RemoteASRTestModelNotReady:
 		kit.Notice(c.Key("remote-asr-client-notice"), tokens, tokens.Warning, messages.Text(copy.RemoteASRTestModelNotReady), nil)
+		return
+	case runtime.RemoteASRPairInvalidTicket:
+		kit.Notice(c.Key("remote-asr-client-notice"), tokens, tokens.Danger, messages.Text(copy.RemoteASRPairInvalidTicket), nil)
+		return
+	case runtime.RemoteASRPairRejected:
+		kit.Notice(c.Key("remote-asr-client-notice"), tokens, tokens.Danger, messages.Text(copy.RemoteASRPairRejected), nil)
 		return
 	case runtime.RemoteASRTestUnauthorized:
 		kit.Notice(c.Key("remote-asr-client-notice"), tokens, tokens.Danger, messages.Text(copy.RemoteASRTestUnauthorized), nil)
@@ -247,7 +292,7 @@ func clientFeedback(c *ui.Context, store runtime.Store, tokens theme.Tokens) {
 		kit.Notice(c.Key("remote-asr-client-notice"), tokens, tokens.Danger, messages.Text(copy.RemoteASRFailStore), nil)
 		return
 	}
-	if prefs.ClientEnabled && !st.ClientConfigured(prefs) {
+	if prefs.ClientEnabled && !st.ClientPaired(prefs) {
 		kit.Notice(c.Key("remote-asr-client-incomplete"), tokens, tokens.Warning, messages.Text(copy.RemoteASRClientNotConfigured), nil)
 	}
 }
@@ -270,8 +315,8 @@ func serverFeedback(c *ui.Context, store runtime.Store, tokens theme.Tokens) {
 	case runtime.RemoteASRServerFailPortInUse:
 		kit.Notice(c.Key("remote-asr-server-fail"), tokens, tokens.Danger, messages.Text(copy.RemoteASRServerFailPortInUse), nil)
 		return
-	case runtime.RemoteASRServerFailSecret:
-		kit.Notice(c.Key("remote-asr-server-fail"), tokens, tokens.Danger, messages.Text(copy.RemoteASRServerFailSecret), nil)
+	case runtime.RemoteASRServerFailIdentity:
+		kit.Notice(c.Key("remote-asr-server-fail"), tokens, tokens.Danger, messages.Text(copy.RemoteASRServerFailIdentity), nil)
 		return
 	case runtime.RemoteASRServerFailListen:
 		kit.Notice(c.Key("remote-asr-server-fail"), tokens, tokens.Danger, messages.Text(copy.RemoteASRServerFailListen), nil)

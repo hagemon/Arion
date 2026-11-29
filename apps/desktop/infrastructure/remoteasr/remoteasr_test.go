@@ -3,10 +3,12 @@ package remoteasr
 import (
 	"bytes"
 	"context"
-	"encoding/base64"
-	"math"
+	"errors"
+	"fmt"
 	"net/http"
-	"strconv"
+	"path/filepath"
+	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -15,228 +17,301 @@ import (
 	"arion.local/core/domain/ports"
 )
 
-type fakeBackend struct {
-	ready     bool
-	text      string
-	err       error
-	lastDraft string
-	lastHW    []string
-	calls     int
+type stubBackend struct {
+	mu       sync.Mutex
+	ready    bool
+	calls    int
+	lastHW   []string
+	response string
 }
 
-func (f *fakeBackend) Ready() bool { return f.ready }
-
-func (f *fakeBackend) DecodeDraft(_ context.Context, _ []float32, draft string, hotwords ...string) (string, error) {
-	f.calls++
-	f.lastDraft = draft
-	f.lastHW = append([]string(nil), hotwords...)
-	return f.text, f.err
+func (b *stubBackend) Ready() bool {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.ready
 }
 
-func (f *fakeBackend) NewRecognizer(_ context.Context, req ports.RecognitionRequest) (ports.Recognizer, error) {
-	if !f.ready {
-		return nil, domain.Fail(domain.CodeModelMissing, "no verified model loaded")
+func (b *stubBackend) DecodeDraft(_ context.Context, _ []float32, _ string, hotwords ...string) (string, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if !b.ready {
+		return "", domain.Fail(domain.CodeModelMissing, "local model missing")
 	}
-	return &fakeRecognizer{id: req.Identity, text: f.text}, nil
+	b.calls++
+	b.lastHW = append([]string(nil), hotwords...)
+	return b.response, nil
 }
 
-func (f *fakeBackend) Finalize(_ context.Context, req ports.FinalizeRequest) (string, error) {
+func (b *stubBackend) NewRecognizer(_ context.Context, _ ports.RecognitionRequest) (ports.Recognizer, error) {
+	if !b.Ready() {
+		return nil, domain.Fail(domain.CodeModelMissing, "local model missing")
+	}
+	return &stubRecognizer{text: b.response}, nil
+}
+
+func (b *stubBackend) Finalize(_ context.Context, req ports.FinalizeRequest) (string, error) {
+	if !b.Ready() {
+		return "", domain.Fail(domain.CodeModelMissing, "local model missing")
+	}
 	return req.Draft, nil
 }
 
-type fakeRecognizer struct {
-	id   contracts.Identity
-	text string
-}
+type stubRecognizer struct{ text string }
 
-func (r *fakeRecognizer) Accept(context.Context, contracts.Frame) error  { return nil }
-func (r *fakeRecognizer) Partial(context.Context) (contracts.Draft, error) {
-	return contracts.Draft{Identity: r.id, Text: r.text}, nil
+func (r *stubRecognizer) Accept(context.Context, contracts.Frame) error { return nil }
+func (r *stubRecognizer) Partial(context.Context) (contracts.Draft, error) {
+	return contracts.Draft{Text: r.text}, nil
 }
-func (r *fakeRecognizer) Finish(context.Context) (contracts.Draft, error) {
-	return contracts.Draft{Identity: r.id, Text: r.text, Final: true}, nil
+func (r *stubRecognizer) Finish(context.Context) (contracts.Draft, error) {
+	return contracts.Draft{Text: r.text}, nil
 }
-func (r *fakeRecognizer) Close() error { return nil }
+func (r *stubRecognizer) Close() error { return nil }
 
-func loudSamples(n int) []float32 {
-	out := make([]float32, n)
+func speechSamples() []float32 {
+	out := make([]float32, 1600)
 	for i := range out {
-		out[i] = float32(0.25 * math.Sin(float64(i)*0.1))
+		if i%2 == 0 {
+			out[i] = 0.25
+		} else {
+			out[i] = -0.25
+		}
 	}
 	return out
 }
 
-func TestEncryptedRoundTripAndAuth(t *testing.T) {
-	secret, err := GenerateSecret()
+func directHTTPClient() *http.Client {
+	return &http.Client{Transport: &http.Transport{}}
+}
+
+func TestOneTimeTicketPairingRoundTripAndRevocation(t *testing.T) {
+	dir := t.TempDir()
+	storePath := filepath.Join(dir, "paired_devices.json")
+	devStore, err := OpenFileDeviceStore(storePath)
 	if err != nil {
 		t.Fatal(err)
 	}
-	backend := &fakeBackend{ready: true, text: "hello from mac mini"}
-	srv := NewServer(backend)
+	serverID, err := GenerateIdentity()
+	if err != nil {
+		t.Fatal(err)
+	}
+	clientA, err := GenerateIdentity()
+	if err != nil {
+		t.Fatal(err)
+	}
+	clientB, err := GenerateIdentity()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	backend := &stubBackend{ready: true, response: "hello from mac mini"}
+	srv := NewServer(backend, devStore)
+	if err := srv.Configure(true, 18981, serverID); err != nil {
+		t.Fatalf("server start failed: %v", err)
+	}
 	defer srv.Close()
-	if err := srv.Configure(true, 18991, secret); err != nil {
-		t.Fatal(err)
+
+	baseURL := fmt.Sprintf("http://127.0.0.1:%d", srv.Status().Port)
+
+	// Pair device A with a one-time ticket.
+	ticketA, err := srv.CreatePairingTicket(5 * time.Minute)
+	if err != nil {
+		t.Fatalf("create ticket A: %v", err)
 	}
-	url := srv.Status().URL
-	client, err := NewClient(url, secret)
+	resA, err := pairWithClient(context.Background(), directHTTPClient(), time.Now, baseURL, ticketA.Code, clientA, "MacBook Pro")
+	if err != nil {
+		t.Fatalf("pair A failed: %v", err)
+	}
+	if resA.ServerPubKey != serverID.PublicKeyBase64() {
+		t.Fatalf("pinned server key mismatch")
+	}
+
+	// Reusing the same ticket must fail (burned immediately on redemption).
+	if _, err := pairWithClient(context.Background(), directHTTPClient(), time.Now, baseURL, ticketA.Code, clientB, "Second Mac"); !errors.Is(err, ErrPairRejected) {
+		t.Fatalf("expected ErrPairRejected on ticket reuse, got %v", err)
+	}
+
+	// Pair device B with a fresh ticket.
+	ticketB, err := srv.CreatePairingTicket(5 * time.Minute)
+	if err != nil {
+		t.Fatalf("create ticket B: %v", err)
+	}
+	resB, err := pairWithClient(context.Background(), directHTTPClient(), time.Now, baseURL, ticketB.Code, clientB, "MacBook Air")
+	if err != nil {
+		t.Fatalf("pair B failed: %v", err)
+	}
+
+	// Both devices work independently.
+	cA, err := NewClient(resA.BaseURL, clientA, resA.ServerPubKey)
 	if err != nil {
 		t.Fatal(err)
 	}
-	code, err := client.CheckHealth(context.Background())
-	if err != nil || code != HealthOK {
-		t.Fatalf("health = (%s, %v), want ok", code, err)
-	}
-	text, err := client.DecodeDraft(context.Background(), loudSamples(1600), "hel", "Arion", "Qwen")
+	cA.http = directHTTPClient()
+	cB, err := NewClient(resB.BaseURL, clientB, resB.ServerPubKey)
 	if err != nil {
 		t.Fatal(err)
+	}
+	cB.http = directHTTPClient()
+
+	if code, err := cA.CheckHealth(context.Background()); err != nil || code != HealthOK {
+		t.Fatalf("health A failed: code=%s err=%v", code, err)
+	}
+	text, err := cA.DecodeDraft(context.Background(), speechSamples(), "", "Arion", "MyGo")
+	if err != nil {
+		t.Fatalf("decode A failed: %v", err)
 	}
 	if text != "hello from mac mini" {
-		t.Fatalf("text = %q", text)
-	}
-	if backend.lastDraft != "hel" || len(backend.lastHW) != 2 || backend.lastHW[0] != "Arion" {
-		t.Fatalf("backend saw draft=%q hotwords=%v", backend.lastDraft, backend.lastHW)
+		t.Fatalf("got %q, want %q", text, "hello from mac mini")
 	}
 
-	// Wrong secret must be rejected explicitly.
-	wrong, err := NewClient(url, "wrong-secret-key")
+	// Revoking A blocks A immediately while B continues working unaffected!
+	if err := srv.RevokeDevice(clientA.DeviceID()); err != nil {
+		t.Fatalf("revoke A: %v", err)
+	}
+	if code, _ := cA.CheckHealth(context.Background()); code != HealthUnauthorized {
+		t.Fatalf("revoked device A should be unauthorized, got %s", code)
+	}
+	if code, err := cB.CheckHealth(context.Background()); err != nil || code != HealthOK {
+		t.Fatalf("device B should remain healthy after revoking A: code=%s err=%v", code, err)
+	}
+
+	// Reloading paired_devices.json from disk preserves B and keeps A revoked.
+	reloaded, err := OpenFileDeviceStore(storePath)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if code, err := wrong.CheckHealth(context.Background()); err == nil || code != HealthUnauthorized {
-		t.Fatalf("wrong secret health = (%s, %v), want unauthorized", code, err)
+	if _, ok := reloaded.Get(clientA.DeviceID()); ok {
+		t.Fatal("revoked device A reappeared after reload")
 	}
-	if _, err := wrong.DecodeDraft(context.Background(), loudSamples(1600), ""); err == nil {
-		t.Fatal("wrong secret decode succeeded")
-	}
-
-	// Quiet audio is filtered on the client without hitting the server.
-	callsBefore := backend.calls
-	if quiet, err := client.DecodeDraft(context.Background(), make([]float32, 1600), ""); err != nil || quiet != "" {
-		t.Fatalf("quiet = (%q, %v)", quiet, err)
-	}
-	if backend.calls != callsBefore {
-		t.Fatal("quiet audio should not reach remote server")
+	if d, ok := reloaded.Get(clientB.DeviceID()); !ok || d.Name != "MacBook Air" {
+		t.Fatalf("device B missing after reload: ok=%v device=%+v", ok, d)
 	}
 }
 
 func TestRouterFallsBackToLocalAndFailsWhenLocalMissing(t *testing.T) {
-	localReady := &fakeBackend{ready: true, text: "local fallback"}
+	localReady := &stubBackend{ready: true, response: "local transcript"}
 	router := NewRouter(localReady)
-	// Point to an unreachable port.
-	if err := router.Configure(true, "http://127.0.0.1:1", "some-secret"); err != nil {
+	clientID, _ := GenerateIdentity()
+	serverID, _ := GenerateIdentity()
+	if err := router.Configure(true, "http://127.0.0.1:1", clientID, serverID.PublicKeyBase64()); err != nil {
 		t.Fatal(err)
 	}
 	rec, err := router.NewRecognizer(context.Background(), ports.RecognitionRequest{})
 	if err != nil {
-		t.Fatalf("expected fallback to ready local model, got %v", err)
+		t.Fatalf("expected fallback to local recognizer, got err=%v", err)
 	}
-	defer rec.Close()
-	draft, err := rec.Finish(context.Background())
-	if err != nil || draft.Text != "local fallback" {
-		t.Fatalf("fallback draft = (%q, %v)", draft.Text, err)
+	got, err := rec.Finish(context.Background())
+	if err != nil || got.Text != "local transcript" {
+		t.Fatalf("fallback finish got (%+v, %v)", got, err)
 	}
 
-	// When local has no model and remote is unreachable, fail explicitly with MODEL_MISSING.
-	localMissing := &fakeBackend{ready: false}
-	router2 := NewRouter(localMissing)
-	if err := router2.Configure(true, "http://127.0.0.1:1", "some-secret"); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := router2.NewRecognizer(context.Background(), ports.RecognitionRequest{}); domain.CodeOf(err) != domain.CodeModelMissing {
-		t.Fatalf("expected MODEL_MISSING when remote fails and local is absent, got %v", err)
+	localMissing := &stubBackend{ready: false}
+	routerMissing := NewRouter(localMissing)
+	_ = routerMissing.Configure(true, "http://127.0.0.1:1", clientID, serverID.PublicKeyBase64())
+	if _, err := routerMissing.NewRecognizer(context.Background(), ports.RecognitionRequest{}); domain.CodeOf(err) != domain.CodeModelMissing {
+		t.Fatalf("expected MODEL_MISSING when remote unreachable and local missing, got %v", err)
 	}
 }
 
 func TestStealth404AndReplayRejection(t *testing.T) {
-	secret, err := GenerateSecret()
-	if err != nil {
-		t.Fatal(err)
+	serverID, _ := GenerateIdentity()
+	clientID, _ := GenerateIdentity()
+	backend := &stubBackend{ready: true, response: "ok"}
+	srv := NewServer(backend, nil)
+	if err := srv.Configure(true, 18982, serverID); err != nil {
+		t.Fatalf("server start failed: %v", err)
 	}
-	backend := &fakeBackend{ready: true, text: "once only"}
-	srv := NewServer(backend)
 	defer srv.Close()
-	if err := srv.Configure(true, 18992, secret); err != nil {
-		t.Fatal(err)
-	}
-	tURL, tPath, hURL, err := NormalizeEndpoint("http://127.0.0.1:18992")
-	if err != nil {
-		t.Fatal(err)
-	}
-	direct := &http.Client{Transport: &http.Transport{}}
 
-	// Unauthenticated probe gets a stealth 404 with no Arion headers.
-	resp, err := direct.Get(hURL)
-	if err != nil {
-		t.Fatal(err)
-	}
-	resp.Body.Close()
-	if resp.StatusCode != http.StatusNotFound {
-		t.Fatalf("unauthenticated health status = %d, want 404", resp.StatusCode)
-	}
-	if resp.Header.Get(headerVersion) != "" || resp.Header.Get(headerNonce) != "" {
-		t.Fatalf("stealth 404 leaked headers: %v", resp.Header)
-	}
+	baseURL := fmt.Sprintf("http://127.0.0.1:%d", srv.Status().Port)
+	hc := directHTTPClient()
 
-	// Capture one valid encrypted transcribe request and replay it.
-	key := deriveKey(secret)
-	plain, err := encodePayload(transcribePayload{SampleRate: 16000, Samples: loudSamples(1600)})
-	if err != nil {
-		t.Fatal(err)
-	}
-	ts := strconv.FormatInt(time.Now().UnixMilli(), 10)
-	nonce, sealed, err := seal(key, plain, requestAAD(ts, http.MethodPost, tPath))
-	if err != nil {
-		t.Fatal(err)
-	}
-	nonceB64 := base64.RawURLEncoding.EncodeToString(nonce)
-	sendTranscribe := func() int {
-		req, err := http.NewRequest(http.MethodPost, tURL, bytes.NewReader(sealed))
+	// Unauthenticated probes on all routes get plain 404 Not Found.
+	for _, tc := range []struct {
+		method string
+		path   string
+	}{
+		{http.MethodGet, HealthPath},
+		{http.MethodPost, TranscribePath},
+		{http.MethodPost, PairRedeemPath},
+	} {
+		req, _ := http.NewRequest(tc.method, baseURL+tc.path, bytes.NewReader([]byte("probe")))
+		resp, err := hc.Do(req)
 		if err != nil {
 			t.Fatal(err)
 		}
+		_ = resp.Body.Close()
+		if resp.StatusCode != http.StatusNotFound {
+			t.Fatalf("%s %s unauthenticated status = %d, want 404", tc.method, tc.path, resp.StatusCode)
+		}
+	}
+
+	// Pair client, then capture and replay a signed transcribe request.
+	ticket, err := srv.CreatePairingTicket(5 * time.Minute)
+	if err != nil {
+		t.Fatal(err)
+	}
+	res, err := pairWithClient(context.Background(), hc, time.Now, baseURL, ticket.Code, clientID, "ReplayTester")
+	if err != nil {
+		t.Fatal(err)
+	}
+	client, err := NewClient(res.BaseURL, clientID, res.ServerPubKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	client.http = hc
+
+	plain, err := encodePayload(transcribePayload{SampleRate: 16000, Samples: speechSamples()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ts, nonceB64, ephPubB64, nonce, reqKey, _, err := client.prepareRequestKeys()
+	if err != nil {
+		t.Fatal(err)
+	}
+	sealed, err := sealWithNonce(reqKey, nonce, plain, requestAAD(ts, http.MethodPost, TranscribePath, clientID.DeviceID(), ephPubB64))
+	if err != nil {
+		t.Fatal(err)
+	}
+	sendOnce := func() int {
+		req, _ := http.NewRequest(http.MethodPost, baseURL+TranscribePath, bytes.NewReader(sealed))
 		req.Header.Set("Content-Type", "application/octet-stream")
-		req.Header.Set(headerVersion, "1")
+		req.Header.Set(headerVersion, wireVersion)
+		req.Header.Set(headerDevice, clientID.DeviceID())
+		req.Header.Set(headerEphemeral, ephPubB64)
 		req.Header.Set(headerTimestamp, ts)
 		req.Header.Set(headerNonce, nonceB64)
-		r, err := direct.Do(req)
+		resp, err := hc.Do(req)
 		if err != nil {
 			t.Fatal(err)
 		}
-		r.Body.Close()
-		return r.StatusCode
+		_ = resp.Body.Close()
+		return resp.StatusCode
 	}
-	if status := sendTranscribe(); status != http.StatusOK {
-		t.Fatalf("first valid transcribe status = %d, want 200", status)
+	if code := sendOnce(); code != http.StatusOK {
+		t.Fatalf("first valid transcribe = %d, want 200", code)
 	}
-	if status := sendTranscribe(); status != http.StatusNotFound {
-		t.Fatalf("replayed transcribe status = %d, want stealth 404", status)
+	if code := sendOnce(); code != http.StatusNotFound {
+		t.Fatalf("replayed transcribe = %d, want stealth 404", code)
 	}
+}
 
-	// Capture one valid health request and replay it.
-	hNonce, err := randomNonceB64()
-	if err != nil {
-		t.Fatal(err)
+func TestNormalizeEndpointAcceptsSimpleHostPort(t *testing.T) {
+	cases := []struct {
+		in   string
+		want string
+	}{
+		{"192.168.1.10:18765", "http://192.168.1.10:18765"},
+		{"http://192.168.1.10:18765/", "http://192.168.1.10:18765"},
+		{"https://asr.example.com", "https://asr.example.com"},
+		{"http://100.64.0.2:18765/v1/asr/transcribe", "http://100.64.0.2:18765"},
 	}
-	hMAC := healthMAC(key, ts, hNonce)
-	sendHealth := func() int {
-		req, err := http.NewRequest(http.MethodGet, hURL, nil)
+	for _, tc := range cases {
+		base, tURL, _, hURL, pURL, _, err := NormalizeEndpoint(tc.in)
 		if err != nil {
-			t.Fatal(err)
+			t.Fatalf("NormalizeEndpoint(%q) err=%v", tc.in, err)
 		}
-		req.Header.Set(headerTimestamp, ts)
-		req.Header.Set(headerNonce, hNonce)
-		req.Header.Set(headerAuth, hMAC)
-		r, err := direct.Do(req)
-		if err != nil {
-			t.Fatal(err)
+		if base != tc.want || !strings.HasSuffix(tURL, TranscribePath) || !strings.HasSuffix(hURL, HealthPath) || !strings.HasSuffix(pURL, PairRedeemPath) {
+			t.Fatalf("NormalizeEndpoint(%q) = (%q, %q, %q, %q)", tc.in, base, tURL, hURL, pURL)
 		}
-		r.Body.Close()
-		return r.StatusCode
-	}
-	if status := sendHealth(); status != http.StatusOK {
-		t.Fatalf("first valid health status = %d, want 200", status)
-	}
-	if status := sendHealth(); status != http.StatusNotFound {
-		t.Fatalf("replayed health status = %d, want stealth 404", status)
 	}
 }

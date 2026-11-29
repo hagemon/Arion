@@ -36,12 +36,12 @@ const (
 	// JSON is {"provider":"<id>"} with no secret. CloudPolishProviderAccount
 	// holds that provider's API key or ChatGPT refresh token.
 	CloudPolishAccount = "cloud-polish"
-	// RemoteASRClientKeyAccount holds the shared secret used to encrypt
-	// requests sent to a remote Arion ASR service.
-	RemoteASRClientKeyAccount = "remote-asr/client-key"
-	// RemoteASRServerKeyAccount holds the shared secret required by this
-	// device's local ASR service when shared with remote clients.
-	RemoteASRServerKeyAccount = "remote-asr/server-key"
+	// RemoteASRClientIdentityAccount holds this device's persistent X25519
+	// private key used when pairing with and calling a remote Arion ASR server.
+	RemoteASRClientIdentityAccount = "remote-asr/client-identity"
+	// RemoteASRServerIdentityAccount holds this device's persistent X25519
+	// private key used when sharing its local ASR model as a server.
+	RemoteASRServerIdentityAccount = "remote-asr/server-identity"
 	// MaxCredentialBlob is the Windows Credential Manager limit.
 	MaxCredentialBlob = 5 * 512
 )

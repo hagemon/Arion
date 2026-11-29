@@ -244,7 +244,11 @@ func New(opts Options) (*App, error) {
 	a.store.Offline = opts.Offline
 	a.manager = modelruntime.NewManager(catalog, a.store, opts.Threads)
 	a.remoteASRRouter = remoteasr.NewRouter(a.manager)
-	a.remoteASRServer = remoteasr.NewServer(a.manager)
+	pairedDevices, err := remoteasr.OpenFileDeviceStore(filepath.Join(opts.DataDir, "paired_devices.json"))
+	if err != nil {
+		pairedDevices, _ = remoteasr.OpenFileDeviceStore("")
+	}
+	a.remoteASRServer = remoteasr.NewServer(a.manager, pairedDevices)
 	resources, _ := mygo.App.Path(mygo.PathResources)
 	asr.Resources = resources
 	a.rewriter = rewriting.New(catalog, a.store, rewriting.Locate(resources), opts.Threads, modelruntime.Platform())
@@ -275,7 +279,7 @@ func New(opts Options) (*App, error) {
 	// or the user presses Escape (IME-A03).
 	// Development must not take over the installed IME socket, preferences,
 	// encrypted learning or vocabulary projection owned by the release.
-	if !mygo.IsDev() {
+	if !mygo.IsDev() && !isBetaBuild() {
 		a.ime = a.platform.NewInputMethod(func() {
 			a.core.CancelMode(domain.SystemIMEMode)
 		}, func() {
@@ -509,6 +513,7 @@ func (a *App) ready() {
 	a.startPolish(false)
 	a.cloud.OnStatus(func(s cloudpolish.Status) { a.post(func() { a.applyCloud(s) }) })
 	go a.cloud.Load()
+	a.remoteASRServer.OnStatus(func(s remoteasr.ServerStatus) { a.post(func() { a.applyRemoteASRServerStatus(s) }) })
 	go a.loadRemoteASR()
 	mygo.App.OnQuit(func() {
 		if a.polishCancel != nil {

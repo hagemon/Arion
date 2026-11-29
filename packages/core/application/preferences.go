@@ -144,10 +144,12 @@ const (
 )
 
 // RemoteASRPreferences stores non-secret settings for remote ASR client and
-// local ASR server sharing. Keys are kept in the OS credential store.
+// local ASR server sharing. Private keys stay in the OS credential store.
 type RemoteASRPreferences struct {
 	ClientEnabled bool   `json:"clientEnabled,omitempty"`
 	RemoteURL     string `json:"remoteUrl,omitempty"`
+	ServerPubKey  string `json:"serverPubKey,omitempty"`
+	ServerName    string `json:"serverName,omitempty"`
 	ServerEnabled bool   `json:"serverEnabled,omitempty"`
 	ServerPort    int    `json:"serverPort,omitempty"`
 }
@@ -162,6 +164,16 @@ func (r RemoteASRPreferences) normalize() (RemoteASRPreferences, bool) {
 	trimmed := strings.TrimSpace(r.RemoteURL)
 	if trimmed != r.RemoteURL {
 		r.RemoteURL = trimmed
+		changed = true
+	}
+	trimmedPub := strings.TrimSpace(r.ServerPubKey)
+	if trimmedPub != r.ServerPubKey {
+		r.ServerPubKey = trimmedPub
+		changed = true
+	}
+	trimmedName := strings.TrimSpace(r.ServerName)
+	if trimmedName != r.ServerName {
+		r.ServerName = trimmedName
 		changed = true
 	}
 	if r.ServerPort == 0 {

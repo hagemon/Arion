@@ -14,37 +14,100 @@ import (
 	"github.com/egoist/mygo"
 )
 
-func (a *App) remoteASRSecrets() keystore.Catalog {
-	return keystore.Catalog{Service: desktopProfile(mygo.IsDev())}
+// keystoreIdentityStore backs remoteasr.IdentityStore with the OS credential store
+// so private keys stay in Keychain/Credential Manager while keeping the protocol
+// core decoupled from desktop storage.
+type keystoreIdentityStore struct {
+	catalog keystore.Catalog
+}
+
+func (s keystoreIdentityStore) accountFor(role string) string {
+	switch role {
+	case "server":
+		return keystore.RemoteASRServerIdentityAccount
+	default:
+		return keystore.RemoteASRClientIdentityAccount
+	}
+}
+
+func (s keystoreIdentityStore) LoadIdentity(role string) (*remoteasr.Identity, error) {
+	raw, err := s.catalog.Get(s.accountFor(role))
+	if errors.Is(err, account.ErrNotFound) {
+		return nil, remoteasr.ErrIdentityNotFound
+	}
+	if err != nil {
+		return nil, err
+	}
+	return remoteasr.ParseIdentity(raw)
+}
+
+func (s keystoreIdentityStore) SaveIdentity(role string, id *remoteasr.Identity) error {
+	return s.catalog.Put(s.accountFor(role), id.Encode())
+}
+
+func (s keystoreIdentityStore) DeleteIdentity(role string) error {
+	err := s.catalog.Delete(s.accountFor(role))
+	if errors.Is(err, account.ErrNotFound) {
+		return nil
+	}
+	return err
+}
+
+func (a *App) remoteASRIdentities() remoteasr.IdentityStore {
+	return keystoreIdentityStore{catalog: keystore.Catalog{Service: desktopProfile(mygo.IsDev())}}
+}
+
+func (a *App) ensureRemoteASRIdentity(role string) (*remoteasr.Identity, error) {
+	store := a.remoteASRIdentities()
+	id, err := store.LoadIdentity(role)
+	if err == nil && id != nil {
+		return id, nil
+	}
+	if err != nil && !errors.Is(err, remoteasr.ErrIdentityNotFound) {
+		return nil, err
+	}
+	id, err = remoteasr.GenerateIdentity()
+	if err != nil {
+		return nil, err
+	}
+	if err := store.SaveIdentity(role, id); err != nil {
+		return nil, err
+	}
+	return id, nil
 }
 
 func (a *App) loadRemoteASR() {
 	prefs := a.preferences().RemoteASR
-	store := a.remoteASRSecrets()
+	store := a.remoteASRIdentities()
 
-	clientKey, clientErr := store.Get(keystore.RemoteASRClientKeyAccount)
-	if errors.Is(clientErr, account.ErrNotFound) {
-		clientKey = ""
+	clientID, clientErr := store.LoadIdentity("client")
+	if errors.Is(clientErr, remoteasr.ErrIdentityNotFound) {
+		clientID = nil
 		clientErr = nil
 	}
-	serverKey, serverErr := store.Get(keystore.RemoteASRServerKeyAccount)
-	if errors.Is(serverErr, account.ErrNotFound) {
-		serverKey = ""
+	serverID, serverErr := store.LoadIdentity("server")
+	if errors.Is(serverErr, remoteasr.ErrIdentityNotFound) {
+		serverID = nil
 		serverErr = nil
+	}
+	if prefs.ServerEnabled && serverErr == nil && serverID == nil {
+		serverID, serverErr = a.ensureRemoteASRIdentity("server")
 	}
 
 	if clientErr == nil {
-		_ = a.remoteASRRouter.Configure(prefs.ClientEnabled, prefs.RemoteURL, clientKey)
+		_ = a.remoteASRRouter.Configure(prefs.ClientEnabled, prefs.RemoteURL, clientID, prefs.ServerPubKey)
 	}
 	if serverErr == nil {
-		_ = a.remoteASRServer.Configure(prefs.ServerEnabled, prefs.ServerPort, serverKey)
+		_ = a.remoteASRServer.Configure(prefs.ServerEnabled, prefs.ServerPort, serverID)
 	}
 
 	srvStatus := a.remoteASRServer.Status()
+	fp := remoteasr.FingerprintFromPublicKeyBase64(prefs.ServerPubKey)
+	devName := remoteasr.DefaultDeviceName()
 	a.post(func() {
-		a.state.RemoteASR.ClientHasKey = clientKey != ""
-		a.state.RemoteASR.ServerHasKey = serverKey != ""
-		a.state.RemoteASR.ServerKey = serverKey
+		a.state.RemoteASR.ClientHasIdentity = clientID != nil
+		a.state.RemoteASR.ClientDeviceName = devName
+		a.state.RemoteASR.ClientServerFingerprint = fp
 		a.applyRemoteASRServerStatus(srvStatus)
 		a.clearUnavailableModelFailure()
 		a.updateTray()
@@ -52,88 +115,174 @@ func (a *App) loadRemoteASR() {
 }
 
 func (a *App) applyRemoteASRServerStatus(s remoteasr.ServerStatus) {
+	devices := make([]arion.RemoteASRDevice, 0, len(s.Devices))
+	for _, d := range s.Devices {
+		devices = append(devices, arion.RemoteASRDevice{
+			ID:          d.ID,
+			Name:        d.Name,
+			Fingerprint: d.Fingerprint,
+			PairedAt:    d.PairedAt,
+			LastSeenAt:  d.LastSeenAt,
+		})
+	}
 	a.state.RemoteASR.ServerRunning = s.Running
 	a.state.RemoteASR.ServerPort = s.Port
-	a.state.RemoteASR.ServerURL = s.URL
+	a.state.RemoteASR.ServerHostFingerprint = s.HostFingerprint
+	a.state.RemoteASR.ServerTicketCode = s.ActiveTicketCode
+	a.state.RemoteASR.ServerTicketExpiresAt = s.ActiveTicketExpiresAt
+	a.state.RemoteASR.ServerDevices = devices
 	a.state.RemoteASR.ServerFailure = string(s.Failure)
 }
 
-func (x actions) SaveRemoteASRClient(enabled bool, rawURL, secret string) {
+func (x actions) SetRemoteASRClientEnabled(enabled bool) {
 	a := x.a
-	urlTrimmed := strings.TrimSpace(rawURL)
-	secretTrimmed := strings.TrimSpace(secret)
 	x.UpdatePreferences(func(p *application.Preferences) {
 		p.RemoteASR.ClientEnabled = enabled
-		p.RemoteASR.RemoteURL = urlTrimmed
 	})
 	a.state.RemoteASR.ClientStatus = ""
 	a.invalidate()
 	go func() {
-		store := a.remoteASRSecrets()
-		effectiveKey := secretTrimmed
-		if effectiveKey != "" {
-			if err := store.Put(keystore.RemoteASRClientKeyAccount, effectiveKey); err != nil {
-				a.post(func() {
-					a.state.RemoteASR.ClientStatus = arion.RemoteASRStoreFailed
-				})
-				return
-			}
-		} else {
-			saved, err := store.Get(keystore.RemoteASRClientKeyAccount)
-			if err == nil {
-				effectiveKey = saved
-			}
+		prefs := a.preferences().RemoteASR
+		clientID, err := a.remoteASRIdentities().LoadIdentity("client")
+		if err != nil {
+			clientID = nil
 		}
-		configErr := a.remoteASRRouter.Configure(enabled, urlTrimmed, effectiveKey)
+		_ = a.remoteASRRouter.Configure(enabled, prefs.RemoteURL, clientID, prefs.ServerPubKey)
 		a.post(func() {
-			a.state.RemoteASR.ClientHasKey = effectiveKey != ""
-			if enabled && urlTrimmed != "" && configErr != nil {
-				a.state.RemoteASR.ClientStatus = arion.RemoteASRTestInvalidURL
-			}
+			a.state.RemoteASR.ClientHasIdentity = clientID != nil
 			a.clearUnavailableModelFailure()
 			a.updateTray()
 		})
 	}()
 }
 
-func (x actions) ClearRemoteASRClient() {
+func (x actions) PairRemoteASR(rawURL, ticket string) {
 	a := x.a
-	x.UpdatePreferences(func(p *application.Preferences) {
-		p.RemoteASR.RemoteURL = ""
-	})
-	a.state.RemoteASR.ClientHasKey = false
+	urlTrimmed := strings.TrimSpace(rawURL)
+	ticketTrimmed := strings.TrimSpace(ticket)
+	a.state.RemoteASR.ClientPairing = true
 	a.state.RemoteASR.ClientStatus = ""
 	a.invalidate()
 	go func() {
-		_ = a.remoteASRRouter.Configure(false, "", "")
-		_ = a.remoteASRSecrets().Delete(keystore.RemoteASRClientKeyAccount)
+		clientID, err := a.ensureRemoteASRIdentity("client")
+		if err != nil {
+			a.post(func() {
+				a.state.RemoteASR.ClientPairing = false
+				a.state.RemoteASR.ClientStatus = arion.RemoteASRStoreFailed
+			})
+			return
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
+		res, err := remoteasr.Pair(ctx, urlTrimmed, ticketTrimmed, clientID, remoteasr.DefaultDeviceName())
+		cancel()
+		if err != nil {
+			status := arion.RemoteASRTestUnreachable
+			switch {
+			case errors.Is(err, remoteasr.ErrInvalidURL):
+				status = arion.RemoteASRTestInvalidURL
+			case errors.Is(err, remoteasr.ErrInvalidTicket):
+				status = arion.RemoteASRPairInvalidTicket
+			case errors.Is(err, remoteasr.ErrPairRejected):
+				status = arion.RemoteASRPairRejected
+			}
+			a.post(func() {
+				a.state.RemoteASR.ClientPairing = false
+				a.state.RemoteASR.ClientHasIdentity = true
+				a.state.RemoteASR.ClientStatus = status
+			})
+			return
+		}
+		_ = a.remoteASRRouter.Configure(true, res.BaseURL, clientID, res.ServerPubKey)
 		a.post(func() {
-			a.state.RemoteASR.ClientHasKey = false
+			x.UpdatePreferences(func(p *application.Preferences) {
+				p.RemoteASR.ClientEnabled = true
+				p.RemoteASR.RemoteURL = res.BaseURL
+				p.RemoteASR.ServerPubKey = res.ServerPubKey
+				p.RemoteASR.ServerName = res.ServerName
+			})
+			a.state.RemoteASR.ClientPairing = false
+			a.state.RemoteASR.ClientHasIdentity = true
+			a.state.RemoteASR.ClientServerFingerprint = res.ServerFingerprint
+			a.state.RemoteASR.ClientStatus = arion.RemoteASRPairedOK
+			a.clearUnavailableModelFailure()
+			a.updateTray()
+		})
+	}()
+}
+
+func (x actions) UpdateRemoteASRAddress(rawURL string) {
+	a := x.a
+	baseURL, _, _, _, _, _, err := remoteasr.NormalizeEndpoint(rawURL)
+	if err != nil {
+		a.state.RemoteASR.ClientStatus = arion.RemoteASRTestInvalidURL
+		a.invalidate()
+		return
+	}
+	x.UpdatePreferences(func(p *application.Preferences) {
+		p.RemoteASR.RemoteURL = baseURL
+	})
+	a.state.RemoteASR.ClientStatus = ""
+	a.invalidate()
+	go func() {
+		prefs := a.preferences().RemoteASR
+		clientID, err := a.remoteASRIdentities().LoadIdentity("client")
+		if err != nil {
+			clientID = nil
+		}
+		_ = a.remoteASRRouter.Configure(prefs.ClientEnabled, baseURL, clientID, prefs.ServerPubKey)
+		a.post(func() {
+			a.state.RemoteASR.ClientHasIdentity = clientID != nil
+			a.clearUnavailableModelFailure()
+			a.updateTray()
+		})
+	}()
+}
+
+func (x actions) UnpairRemoteASR() {
+	a := x.a
+	x.UpdatePreferences(func(p *application.Preferences) {
+		p.RemoteASR.RemoteURL = ""
+		p.RemoteASR.ServerPubKey = ""
+		p.RemoteASR.ServerName = ""
+	})
+	a.state.RemoteASR.ClientServerFingerprint = ""
+	a.state.RemoteASR.ClientStatus = ""
+	a.invalidate()
+	go func() {
+		_ = a.remoteASRRouter.Configure(false, "", nil, "")
+		a.post(func() {
+			a.state.RemoteASR.ClientServerFingerprint = ""
 			a.state.RemoteASR.ClientStatus = ""
 			a.updateTray()
 		})
 	}()
 }
 
-func (x actions) TestRemoteASRClient(rawURL, secret string) {
+func (x actions) TestRemoteASRClient(rawURL string) {
 	a := x.a
 	urlTrimmed := strings.TrimSpace(rawURL)
-	secretTrimmed := strings.TrimSpace(secret)
 	a.state.RemoteASR.ClientTesting = true
 	a.state.RemoteASR.ClientStatus = ""
 	a.invalidate()
 	go func() {
-		effectiveKey := secretTrimmed
-		if effectiveKey == "" {
-			if saved, err := a.remoteASRSecrets().Get(keystore.RemoteASRClientKeyAccount); err == nil {
-				effectiveKey = saved
-			}
-		}
-		client, err := remoteasr.NewClient(urlTrimmed, effectiveKey)
-		if err != nil {
+		prefs := a.preferences().RemoteASR
+		clientID, err := a.remoteASRIdentities().LoadIdentity("client")
+		if err != nil || clientID == nil || prefs.ServerPubKey == "" {
 			a.post(func() {
 				a.state.RemoteASR.ClientTesting = false
-				a.state.RemoteASR.ClientStatus = arion.RemoteASRTestInvalidURL
+				a.state.RemoteASR.ClientStatus = arion.RemoteASRTestUnauthorized
+			})
+			return
+		}
+		client, err := remoteasr.NewClient(urlTrimmed, clientID, prefs.ServerPubKey)
+		if err != nil {
+			status := arion.RemoteASRTestInvalidURL
+			if !errors.Is(err, remoteasr.ErrInvalidURL) {
+				status = arion.RemoteASRTestUnauthorized
+			}
+			a.post(func() {
+				a.state.RemoteASR.ClientTesting = false
+				a.state.RemoteASR.ClientStatus = status
 			})
 			return
 		}
@@ -147,18 +296,12 @@ func (x actions) TestRemoteASRClient(rawURL, secret string) {
 	}()
 }
 
-func (x actions) ConfigureRemoteASRServer(enabled bool, port int, secret string) {
+func (x actions) ConfigureRemoteASRServer(enabled bool, port int) {
 	a := x.a
-	secretTrimmed := strings.TrimSpace(secret)
 	if port < 1 || port > 65535 {
 		a.state.RemoteASR.ServerFailure = arion.RemoteASRServerFailPort
 		a.invalidate()
 		return
-	}
-	if enabled && secretTrimmed == "" {
-		if generated, err := remoteasr.GenerateSecret(); err == nil {
-			secretTrimmed = generated
-		}
 	}
 	x.UpdatePreferences(func(p *application.Preferences) {
 		p.RemoteASR.ServerEnabled = enabled
@@ -167,37 +310,44 @@ func (x actions) ConfigureRemoteASRServer(enabled bool, port int, secret string)
 	a.state.RemoteASR.ServerFailure = ""
 	a.invalidate()
 	go func() {
-		store := a.remoteASRSecrets()
-		if secretTrimmed != "" {
-			if err := store.Put(keystore.RemoteASRServerKeyAccount, secretTrimmed); err != nil {
+		var serverID *remoteasr.Identity
+		var err error
+		if enabled {
+			serverID, err = a.ensureRemoteASRIdentity("server")
+			if err != nil {
 				a.post(func() {
 					a.state.RemoteASR.ServerFailure = arion.RemoteASRStoreFailed
 				})
 				return
 			}
 		} else {
-			_ = store.Delete(keystore.RemoteASRServerKeyAccount)
+			serverID, _ = a.remoteASRIdentities().LoadIdentity("server")
 		}
-		_ = a.remoteASRServer.Configure(enabled, port, secretTrimmed)
+		_ = a.remoteASRServer.Configure(enabled, port, serverID)
 		srvStatus := a.remoteASRServer.Status()
 		a.post(func() {
-			a.state.RemoteASR.ServerKey = secretTrimmed
-			a.state.RemoteASR.ServerHasKey = secretTrimmed != ""
 			a.applyRemoteASRServerStatus(srvStatus)
 		})
 	}()
 }
 
-func (x actions) GenerateRemoteASRServerKey() {
+func (x actions) CreateRemoteASRPairingTicket() {
 	a := x.a
-	generated, err := remoteasr.GenerateSecret()
-	if err != nil {
-		return
-	}
-	prefs := a.preferences().RemoteASR
-	port := prefs.ServerPort
-	if port < 1 || port > 65535 {
-		port = application.DefaultRemoteASRPort
-	}
-	x.ConfigureRemoteASRServer(prefs.ServerEnabled, port, generated)
+	go func() {
+		_, _ = a.remoteASRServer.CreatePairingTicket(remoteasr.DefaultPairingTicketTTL)
+	}()
+}
+
+func (x actions) CancelRemoteASRPairingTicket() {
+	a := x.a
+	go func() {
+		a.remoteASRServer.CancelPairingTicket()
+	}()
+}
+
+func (x actions) RevokeRemoteASRDevice(deviceID string) {
+	a := x.a
+	go func() {
+		_ = a.remoteASRServer.RevokeDevice(deviceID)
+	}()
 }

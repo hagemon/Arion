@@ -20,7 +20,7 @@ type LocalBackend interface {
 
 const probeTimeout = 1500 * time.Millisecond
 
-// Router routes recognition sessions to the configured remote ASR server when
+// Router routes recognition sessions to the paired remote ASR server when
 // enabled and reachable, falling back to the local model otherwise. If local
 // has no model downloaded, the local backend returns MODEL_MISSING explicitly.
 type Router struct {
@@ -37,16 +37,16 @@ func NewRouter(local LocalBackend) *Router {
 	return &Router{local: local}
 }
 
-// Configure updates the active remote ASR client configuration.
-func (r *Router) Configure(enabled bool, rawURL, secret string) error {
-	if !enabled || rawURL == "" || secret == "" {
+// Configure updates the active paired remote ASR client configuration.
+func (r *Router) Configure(enabled bool, rawURL string, identity *Identity, serverPubKeyB64 string) error {
+	if !enabled || rawURL == "" || identity == nil || serverPubKeyB64 == "" {
 		r.mu.Lock()
 		r.enabled = false
 		r.client = nil
 		r.mu.Unlock()
 		return nil
 	}
-	client, err := NewClient(rawURL, secret)
+	client, err := NewClient(rawURL, identity, serverPubKeyB64)
 	if err != nil {
 		r.mu.Lock()
 		r.enabled = false
@@ -61,7 +61,7 @@ func (r *Router) Configure(enabled bool, rawURL, secret string) error {
 	return nil
 }
 
-// RemoteConfigured reports whether the client is enabled with a valid endpoint and key.
+// RemoteConfigured reports whether the client is enabled and paired with a valid endpoint.
 func (r *Router) RemoteConfigured() bool {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
@@ -86,7 +86,7 @@ func (r *Router) NewRecognizer(ctx context.Context, req ports.RecognitionRequest
 			streaming := asr.NewStreamingWithDecoder(dec, 16000, 0.8)
 			return streaming.NewRecognizer(ctx, req)
 		}
-		// Remote is unreachable, rejected or its model is not ready: fall back to local.
+		// Remote is unreachable, revoked or its model is not ready: fall back to local.
 	}
 	r.mu.Lock()
 	r.lastRemote = false
