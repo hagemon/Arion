@@ -663,6 +663,8 @@ type State struct {
 	Account Account
 	// Cloud is the cloud polishing connection. It has no secrets.
 	Cloud Cloud
+	// RemoteASR projects remote recognition client and local ASR server state.
+	RemoteASR RemoteASR
 }
 
 // Actions are requests views make; implementations return quickly and do
@@ -808,6 +810,24 @@ type Actions interface {
 	ActivateCloud(provider string)
 	// ListCloudModels asks the connected provider for its models.
 	ListCloudModels()
+	// SetRemoteASRClientEnabled switches recognition between local and remote.
+	SetRemoteASRClientEnabled(enabled bool)
+	// PairRemoteASR redeems a one-time pairing code against the remote server address.
+	PairRemoteASR(rawURL, ticket string)
+	// UpdateRemoteASRAddress updates the remote server address without re-pairing.
+	UpdateRemoteASRAddress(rawURL string)
+	// UnpairRemoteASR forgets the paired remote server and clears its pinned key.
+	UnpairRemoteASR()
+	// TestRemoteASRClient probes reachability and mutual auth against the paired server.
+	TestRemoteASRClient(rawURL string)
+	// ConfigureRemoteASRServer applies local ASR server sharing settings.
+	ConfigureRemoteASRServer(enabled bool, port int)
+	// CreateRemoteASRPairingTicket generates a short-lived single-use pairing code.
+	CreateRemoteASRPairingTicket()
+	// CancelRemoteASRPairingTicket invalidates the active unused pairing code.
+	CancelRemoteASRPairingTicket()
+	// RevokeRemoteASRDevice removes a single paired device from the server allowlist.
+	RevokeRemoteASRDevice(deviceID string)
 	Quit()
 }
 

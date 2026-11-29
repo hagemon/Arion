@@ -255,6 +255,28 @@ func (m *Manager) failed(bundle models.Bundle, err error) error {
 	return err
 }
 
+// Ready reports whether a verified local streaming recognition model is loaded.
+func (m *Manager) Ready() bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.streaming != nil
+}
+
+// DecodeDraft runs one bounded window through the resident local streaming
+// worker while holding an active session reference so model swaps wait cleanly.
+func (m *Manager) DecodeDraft(ctx context.Context, samples []float32, draft string, hotwords ...string) (string, error) {
+	m.mu.Lock()
+	streaming := m.streaming
+	if streaming == nil {
+		m.mu.Unlock()
+		return "", domain.Fail(domain.CodeModelMissing, DetailNotLoaded)
+	}
+	m.active++
+	m.mu.Unlock()
+	defer m.release()
+	return streaming.DecodeDraft(ctx, samples, draft, hotwords...)
+}
+
 // NewRecognizer satisfies ports.RecognizerFactory.
 func (m *Manager) NewRecognizer(ctx context.Context, request ports.RecognitionRequest) (ports.Recognizer, error) {
 	m.mu.Lock()

@@ -276,6 +276,11 @@ func (e *engine) decode(ctx context.Context, samples []float32, hotwords ...stri
 	return e.decodeDraft(ctx, samples, "", hotwords...)
 }
 
+// DecodeDraft satisfies Decoder for resident native workers.
+func (e *engine) DecodeDraft(ctx context.Context, samples []float32, draft string, hotwords ...string) (string, error) {
+	return e.decodeDraft(ctx, samples, draft, hotwords...)
+}
+
 // decodeDraft recognizes samples. draft is the previous reading of the same
 // uncommitted audio, or empty; it never changes what the request may steer.
 func (e *engine) decodeDraft(ctx context.Context, samples []float32, draft string, hotwords ...string) (string, error) {

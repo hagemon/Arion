@@ -23,7 +23,7 @@ func Toggle(c *ui.Context, store runtime.Store, tokens theme.Tokens) {
 	if live {
 		label = messages.Text(copy.StopDictate)
 	}
-	enabled := !busy && store.State.Model.State == runtime.ModelReady
+	enabled := !busy && runtime.RecognitionReady(store.State)
 	button := ui.ButtonBase(c.Key("dictate")).Height(40).Padding(0, 14).Gap(10).AlignItems(ui.Center).Radius(theme.RadiusControl).
 		Disabled(!enabled)
 	variant := kit.Primary

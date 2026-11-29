@@ -17,6 +17,7 @@ import (
 	"arion.local/desktop/ui/features/permissions"
 	"arion.local/desktop/ui/features/polish"
 	"arion.local/desktop/ui/features/provision"
+	"arion.local/desktop/ui/features/remoteasr"
 	"arion.local/desktop/ui/features/selection"
 	"arion.local/desktop/ui/features/signin"
 	"arion.local/desktop/ui/features/uilanguage"
@@ -82,9 +83,10 @@ type Page struct {
 	draft           vocabulary.Draft
 	// model is the page shown under Model; cloud is where the cloud
 	// model's pages are.
-	model    modelPage
-	cloud    cloud.Nav
-	about    aboutPage
+	model     modelPage
+	cloud     cloud.Nav
+	remoteASR remoteasr.State
+	about     aboutPage
 	keyboard keyboard.State
 	focus    int
 	usage    usage.State
@@ -124,6 +126,7 @@ func (p *Page) Render(c *ui.Context, store runtime.Store) {
 		}
 		p.shown = p.Section
 		p.model, p.cloud, p.about = modelIndex, cloud.Nav{}, aboutIndex
+		p.remoteASR.Reset()
 		if p.Section == Overview {
 			p.usage.Replay()
 		}
@@ -498,13 +501,15 @@ func (p *Page) modelSection(c *ui.Context, store runtime.Store, tokens theme.Tok
 		kit.Group(c, tokens, messages.Text(copy.ModelRecognitionGroup), func() {
 			kit.Card(c, tokens).Children(func() {
 				source := messages.Text(copy.PanelAutomatic)
-				if !store.State.Model.Automatic {
+				if store.State.Preferences.RemoteASR.ClientEnabled {
+					source = messages.Text(copy.RemoteASRSourceRemote)
+				} else if !store.State.Model.Automatic {
 					source = messages.Text(copy.PanelChosen)
 				}
 				if kit.LinkRow(c.Key("recognition"), tokens, messages.Text(copy.ModelRecognitionPage), source, nil) {
 					p.model = modelRecognition
 				}
-				if model.Busy(store.State.Model) || store.State.Model.State == runtime.ModelFailed {
+				if !store.State.Preferences.RemoteASR.ClientEnabled && (model.Busy(store.State.Model) || store.State.Model.State == runtime.ModelFailed) {
 					ui.Column(c).Padding(0, 16, 12, 16).Children(func() { provision.Progress(c, store, tokens) })
 				}
 			})
@@ -531,9 +536,15 @@ func (p *Page) modelSection(c *ui.Context, store runtime.Store, tokens theme.Tok
 			kit.Group(c, tokens, messages.Text(copy.ContextGroup), func() { polish.Context(c, store, tokens) })
 		}
 	case modelRecognition:
-		modelcard.Render(c, store, tokens, false)
-		if hasOthers(store) {
-			kit.Group(c, tokens, messages.Text(copy.ModelOthers), func() { modelchoice.Others(c, store, tokens) })
+		remoteasr.SourceCard(c, store, tokens)
+		if store.State.Preferences.RemoteASR.ClientEnabled {
+			remoteasr.ClientConfig(c, store, tokens, &p.remoteASR)
+		} else {
+			modelcard.Render(c, store, tokens, false)
+			if hasOthers(store) {
+				kit.Group(c, tokens, messages.Text(copy.ModelOthers), func() { modelchoice.Others(c, store, tokens) })
+			}
+			remoteasr.ServerCard(c, store, tokens, &p.remoteASR)
 		}
 	case modelCloud:
 		ui.Column(c).Gap(theme.GapGroup).Children(func() { cloud.Pages(c, store, tokens, &p.cloud) })

@@ -32,6 +32,7 @@ import (
 	"arion.local/desktop/infrastructure/modelruntime"
 	"arion.local/desktop/infrastructure/netproxy"
 	"arion.local/desktop/infrastructure/provision"
+	"arion.local/desktop/infrastructure/remoteasr"
 	"arion.local/desktop/infrastructure/rewriting"
 	"arion.local/desktop/infrastructure/secrets"
 	"arion.local/desktop/infrastructure/settings"
@@ -88,6 +89,8 @@ type App struct {
 	catalog             models.Catalog
 	store               *provision.Store
 	manager             *modelruntime.Manager
+	remoteASRRouter     *remoteasr.Router
+	remoteASRServer     *remoteasr.Server
 	rewriter            *rewriting.Service
 	keyboardModel       *keyboardmodel.Service
 	cloud               *cloudpolish.Service
@@ -240,6 +243,12 @@ func New(opts Options) (*App, error) {
 	a.store = provision.NewStore(filepath.Join(opts.DataDir, "models"))
 	a.store.Offline = opts.Offline
 	a.manager = modelruntime.NewManager(catalog, a.store, opts.Threads)
+	a.remoteASRRouter = remoteasr.NewRouter(a.manager)
+	pairedDevices, err := remoteasr.OpenFileDeviceStore(filepath.Join(opts.DataDir, "paired_devices.json"))
+	if err != nil {
+		pairedDevices, _ = remoteasr.OpenFileDeviceStore("")
+	}
+	a.remoteASRServer = remoteasr.NewServer(a.manager, pairedDevices)
 	resources, _ := mygo.App.Path(mygo.PathResources)
 	asr.Resources = resources
 	a.rewriter = rewriting.New(catalog, a.store, rewriting.Locate(resources), opts.Threads, modelruntime.Platform())
@@ -278,17 +287,17 @@ func New(opts Options) (*App, error) {
 			a.post(actions{a}.ToggleDictation)
 		})
 	}
-	var finalizer ports.Finalizer = a.manager
+	var finalizer ports.Finalizer = a.remoteASRRouter
 	var targets Targets = a.targets
 	if opts.E2EControl != "" {
 		a.harness = newHarness()
 		a.harness.app = a
 		capture = a.harness.audio
-		finalizer = gatedFinalizer{h: a.harness, inner: a.manager}
+		finalizer = gatedFinalizer{h: a.harness, inner: a.remoteASRRouter}
 		targets = countingTargets{Targets: a.targets, h: a.harness}
 	}
 	a.edits = &application.EditTracker{Report: a.learnEdit, Segmenter: wordseg.Segmenter{}}
-	deps := application.Dependencies{SelectMode: a.dictationMode, Diagnostics: a, Audio: capture, Recognizers: a.manager, Finalizer: finalizer, Targets: targets, Input: targets,
+	deps := application.Dependencies{SelectMode: a.dictationMode, Diagnostics: a, Audio: capture, Recognizers: a.remoteASRRouter, Finalizer: finalizer, Targets: targets, Input: targets,
 		Rewriter: polishRouter{a}, History: a.history, Edits: a.edits, NewID: newID}
 	if a.ime != nil {
 		deps.IMETargets, deps.IMEInput, deps.Composition = a.ime, a.ime, a.ime
@@ -502,6 +511,8 @@ func (a *App) ready() {
 	a.startPolish(false)
 	a.cloud.OnStatus(func(s cloudpolish.Status) { a.post(func() { a.applyCloud(s) }) })
 	go a.cloud.Load()
+	a.remoteASRServer.OnStatus(func(s remoteasr.ServerStatus) { a.post(func() { a.applyRemoteASRServerStatus(s) }) })
+	go a.loadRemoteASR()
 	mygo.App.OnQuit(func() {
 		if a.polishCancel != nil {
 			a.polishCancel()
@@ -513,6 +524,7 @@ func (a *App) ready() {
 		a.core.Cancel()
 		a.stopMonitor()
 		a.mic.Close()
+		a.remoteASRServer.Close()
 		a.manager.Close()
 	})
 	a.refreshPermissions()
@@ -564,7 +576,7 @@ func (a *App) ready() {
 	a.createOverlay()
 	a.state.Model.Bundles = a.bundles()
 	override := a.state.Preferences.ModelOverride
-	download := a.state.Preferences.OnboardingCompleted || a.opts.SkipOnboarding
+	download := (a.state.Preferences.OnboardingCompleted || a.opts.SkipOnboarding) && !a.state.Preferences.RemoteASR.ClientEnabled
 	a.runResource(func() { a.activateModel(override, download) })
 	go a.pollPermissions()
 	go a.refreshDevicesAsync()
