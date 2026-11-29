@@ -10,7 +10,7 @@ import (
 // input menu. An existing session can still be stopped while a model changes.
 func (a *App) toggleDictation() {
 	if !a.core.Snapshot().Active {
-		if a.state.Model.State != arion.ModelReady {
+		if !arion.RecognitionReady(&a.state) {
 			return
 		}
 		a.setTranslating(false)
@@ -23,7 +23,7 @@ func (a *App) toggleDictation() {
 // apply also calls this for an older failure delivered after the ready update.
 func (a *App) clearUnavailableModelFailure() {
 	d := &a.state.Dictation
-	if a.state.Model.State != arion.ModelReady || d.State != domain.Failed ||
+	if !arion.RecognitionReady(&a.state) || d.State != domain.Failed ||
 		d.Failure != domain.CodeModelMissing || d.FailureDetail != modelruntime.DetailNotLoaded ||
 		d.Draft != "" || d.Final != "" || d.Original != "" || a.core.Snapshot().Active {
 		return

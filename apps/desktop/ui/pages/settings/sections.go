@@ -36,7 +36,7 @@ var sections = []sectionInfo{
 	{id: Dictation, icon: icons.AudioLines, title: copy.NavDictation, attention: holdkey.Unavailable},
 	{id: Keyboard, icon: icons.Keyboard, title: copy.NavKeyboard, shown: keyboard.Supported},
 	{id: Microphone, icon: icons.Mic, title: copy.NavMicrophone},
-	{id: Model, icon: icons.Cpu, title: copy.NavModel, attention: func(s runtime.Store) bool { return model.NeedsAction(s.State.Model) }},
+	{id: Model, icon: icons.Cpu, title: copy.NavModel, attention: func(s runtime.Store) bool { return !runtime.RecognitionReady(s.State) && model.NeedsAction(s.State.Model) }},
 	{id: Vocabulary, icon: icons.BookOpen, title: copy.NavVocabulary},
 	{id: Clipboard, icon: icons.Clipboard, title: copy.ClipboardTitle},
 	{id: About, icon: icons.Info, title: copy.NavAbout, attention: func(s runtime.Store) bool { return s.State.Update.Pending() }},

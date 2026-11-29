@@ -38,7 +38,7 @@ func HeightFor(store arion.Store) int {
 	if scene.Visible(store) {
 		height += 62
 	}
-	if store.State.Model.State != arion.ModelReady {
+	if !arion.RecognitionReady(store.State) {
 		height += 64
 	}
 	if _, ok := update.Notice(store); ok {
@@ -69,7 +69,7 @@ func (p *Panel) Render(c *ui.Context, store arion.Store) {
 		scene.Card(c, store, tokens)
 		// The bundle itself is chosen in settings; the panel only shows the
 		// download or failure that keeps dictation from starting.
-		if store.State.Model.State != arion.ModelReady {
+		if !arion.RecognitionReady(store.State) {
 			provision.Progress(c, store, tokens)
 		}
 		// A pending update takes its own line, so a long version never

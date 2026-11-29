@@ -404,3 +404,28 @@ func (c Catalog) PolishPromptLocalBudget(contextTokens, used, limit int) string 
 func (c Catalog) PolishPromptCloudBudget(used, limit int) string {
 	return c.format(FormatPolishPromptCloudBudget, "used", c.Count(used), "limit", c.Count(limit))
 }
+
+// RemoteASRPairedServer formats the paired server name and fingerprint status line.
+func (c Catalog) RemoteASRPairedServer(name, fingerprint string) string {
+	return c.format(FormatRemoteASRPairedServer, "name", name, "fingerprint", fingerprint)
+}
+
+// RemoteASRPairedFingerprint formats the paired server fingerprint status line.
+func (c Catalog) RemoteASRPairedFingerprint(fingerprint string) string {
+	return c.format(FormatRemoteASRPairedFingerprint, "fingerprint", fingerprint)
+}
+
+// RemoteASRServerConnectHint formats the client connection hint with port.
+func (c Catalog) RemoteASRServerConnectHint(port int) string {
+	return c.format(FormatRemoteASRServerConnectHint, "port", strconv.Itoa(port))
+}
+
+// RemoteASRServerConnectHostID formats the client connection hint with port and host fingerprint.
+func (c Catalog) RemoteASRServerConnectHostID(port int, fingerprint string) string {
+	return c.format(FormatRemoteASRServerConnectHostID, "port", strconv.Itoa(port), "fingerprint", fingerprint)
+}
+
+// RemoteASRDeviceMeta formats a paired device's fingerprint and pairing time.
+func (c Catalog) RemoteASRDeviceMeta(fingerprint, pairedTime string) string {
+	return c.format(FormatRemoteASRDeviceMeta, "fingerprint", fingerprint, "time", pairedTime)
+}
